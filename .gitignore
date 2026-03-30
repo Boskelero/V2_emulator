@@ -1,0 +1,45 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Environments / secrets
+.env
+.env.local
+.env.*
+
+# Logs
+logs/
+*.log
+*.log.*
+
+# IDE / tooling
+.vscode/
+.idea/
+*.swp
+*.swo
+.ruff_cache/
+
+# Python tooling caches
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Data outputs (keep config/data structure but ignore generated files)
+data/exports/*
+data/sessions/*
+
+# Local assets
+config/postern.apk
+
+# OS
+.DS_Store
+Thumbs.db

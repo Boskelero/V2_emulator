@@ -1,0 +1,13 @@
+[logging]
+level = "INFO"
+file_path = "logs/app.log"
+rotate_bytes = 1048576
+backups = 5
+
+[adb]
+executable = "adb"            # full path or rely on PATH
+default_device = ""           # set to serial to pin, else leave blank
+
+[ldplayer]
+console_path = "C:/LDPlayer/LDPlayer9/ldconsole.exe"
+default_instance = "ldplayer1"

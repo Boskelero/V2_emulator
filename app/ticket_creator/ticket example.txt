@@ -1,0 +1,55 @@
+================ TELEGRAM ACCOUNT - John  =================
+
+[IDENTITY]
+Account ID: 
+Name: John  
+Phone:447916619805
+Username: 
+Telegram ID: 
+2FA Code: 9107
+
+[API]
+API ID: 
+API Hash: 
+App Title: John Mobile Tool
+Short Name: johnapp344
+
+[PROXY]
+Proxy Type: HTTP
+Proxy Host: ca.proxy-jet.io
+Proxy Port: 1010
+Proxy Username: 251101qpwC4-static-CA-ip-211085173
+Proxy Password: 5W6SknmcLM3C6Ps
+Proxy Label: HTTP_CA_01
+Country:
+Country Name:
+
+
+[SESSION]
+Session Type: 
+Session File: 
+Session String: 
+TData Folder:
+
+[STATE]
+Last Step Completed: 
+Account Status: 
+Proxy Status: 
+Automation Status: 
+
+[TIMESTAMPS]
+Created At: 
+Last Login: 
+Last Verified:
+
+[NOTES]
+Notes: 
+- Where did we fail with creation proces in what step and why?
+
+==================================================
+
+[CONFIRMATION]
+Telegram Code: 
+MyTelegram Code: 
+Telegram Code Requested At: 
+MyTelegram Code Requested At: 
