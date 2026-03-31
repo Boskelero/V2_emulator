@@ -200,6 +200,14 @@ class MainMenu:
         if not backend:
             print("LDPlayer backend unavailable.")
             return
+
+        # Prefer default instance; do not auto-launch here.
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return
+
+        # Get any reachable device (uses last_started_serial if present)
         serial = getattr(backend, "last_started_serial", None)
         if not serial:
             try:
@@ -210,8 +218,40 @@ class MainMenu:
         if not serial:
             print("ERROR: No ADB device available for Postern setup.")
             return
+
         print("Postern setup is starting.")
+        pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
+        apk_path = Path(os.getenv("POSTERN_APK", "config/postern.apk"))
+        if not apk_path.exists():
+            print(f"ERROR: Postern APK missing at {apk_path}")
+            return
+
+        # Quick check/install via adb only (no ldconsole fallbacks here)
+        out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
+        if not out or "package:" not in out:
+            print("Postern not found; installing via adb...")
+            result = subprocess.run(
+                [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                msg = result.stderr.strip() or result.stdout.strip() or f"rc={result.returncode}"
+                print(f"ERROR: Postern install failed: {msg}")
+                return
+            print("Postern installed.")
+        else:
+            print("Postern already installed.")
+
+        # Verify after install
+        verify = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
+        if not verify or "package:" not in verify:
+            print("ERROR: Postern verification failed after install.")
+            return
+        # Launch + post-install workflow
+        self._launch_postern(instance_name, backend)
         run_poster_workflow(serial=serial, adb=backend.adb, logger=self.logger.getChild("postern"))
+        print("SUCCESS: Postern ready.")
 
     def exit_app(self):
         self.running = False
@@ -339,7 +379,6 @@ class MainMenu:
                 out = backend.adb.shell(
                     f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
                 ).strip()
-                print(f"adb launch output: {out}")
                 return
             except Exception as exc:
                 print(f"ERROR: ADB launch failed: {exc}")
