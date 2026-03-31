@@ -7,12 +7,12 @@ from typing import Callable, Dict
 
 from app.accounts.service import AccountManager
 from app.features.emulator.manager import DeviceManager
-from app.jobs.service import JobService
 from app.features.proxy.service import ProxyManager
+from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
 from app.core.env import upsert_env
-
+from app.features.postern.config import run_poster_workflow
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -46,8 +46,9 @@ class MainMenu:
             "6": self.show_logs,
             "7": self.settings_menu,
             "8": self.run_diagnostics,
-            "10": self.test_ldplayer,
             "9": self.exit_app,
+            "10": self.test_ldplayer,
+            "11": self.start_postern,
         }
         self.running = True
 
@@ -110,7 +111,7 @@ class MainMenu:
 
     def show_logs(self):
         path = self.config.logging.file_path
-        print(f"Logs: console + rotating file at {path}")
+        print(f"Logs at {path} (console shows warnings/errors).")
 
     def settings_menu(self):
         from pathlib import Path
@@ -125,13 +126,12 @@ class MainMenu:
         if resolved_console:
             print(f"LDPlayer console detected at: {resolved_console}")
         else:
-            print("LDPlayer console not found.")
-            print("Install LDPlayer in C:\LDPlayer or set LDPLAYER_CONSOLE / config.ldplayer.console_path to the full ldconsole.exe path.")
+            print("LDPlayer console not found. Set LDPLAYER_CONSOLE or install LDPlayer.")
 
         adb_cfg = Path(self.config.adb.executable)
         adb_resolved = "system PATH" if adb_cfg.name == "adb" and not adb_cfg.exists() else adb_cfg
         print(f"ADB configured: {adb_resolved}")
-        print("If adb not found, set ADB_PATH to full adb.exe (platform-tools) and rerun.")
+        print("If adb not found, set ADB_PATH to adb.exe and rerun.")
 
     def run_diagnostics(self):
         report = self.diagnostics.run()
@@ -143,14 +143,14 @@ class MainMenu:
         if not name:
             print("No instance specified.")
             return
-        print("Launching instance... (fast path, waiting for Android boot, not ADB)")
+        print("Launching instance (adb-skip mode)...")
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
             print("LDPlayer backend unavailable.")
             return
         running = backend.launch_no_adb(name, timeout=45)
         if not running:
-            print("Launch failed. Is ADB debugging set to 'Open local connection' inside LDPlayer?")
+            print("ERROR: Launch failed. Enable ADB local connection in LDPlayer.")
         # Attempt quick ADB connect (non-blocking)
         instances = list(backend.list_instances())
         inst = next((i for i in instances if i.name == name), None)
@@ -183,17 +183,35 @@ class MainMenu:
             serial = None
         if not serial:
             _print_adb_enable_steps()
-            print("Continuing with ldconsole fallback for Postern install/launch...")
+            print("No ADB device; will try ldconsole fallback.")
 
         installed = self._ensure_postern_installed(name, backend, running, serial_override=serial)
 
         if installed and running:
             self._launch_postern(name, backend)
-            print("Instance left running for manual checks.")
+            print("SUCCESS: Instance running; Postern opened.")
         elif running:
-            print("Instance running, but Postern install could not be verified.")
+            print("WARNING: Instance running; Postern not verified.")
         else:
-            print("Instance not running; Postern launch skipped.")
+            print("ERROR: Instance not running; Postern skipped.")
+
+    def start_postern(self):
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return
+        serial = getattr(backend, "last_started_serial", None)
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            print("ERROR: No ADB device available for Postern setup.")
+            return
+        print("Postern setup is starting.")
+        run_poster_workflow(serial=serial, adb=backend.adb, logger=self.logger.getChild("postern"))
 
     def exit_app(self):
         self.running = False
@@ -210,15 +228,16 @@ class MainMenu:
         print("6) Logs and reports")
         print("7) Settings")
         print("8) Diagnostics")
-        print("10) Test LDPlayer (start/stop instance)")
         print("9) Exit")
+        print("10) Test LDPlayer (start/stop instance)")
+        print("11) Start Postern")
 
     # Postern helper -----------------------------------------------------
     def _ensure_postern_installed(self, instance_name, backend, instance_running: bool, serial_override=None):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
         apk_path = Path(os.getenv("POSTERN_APK", "config/postern.apk"))
         if not apk_path.exists():
-            print(f"Postern APK not found at {apk_path}; set POSTERN_APK in .env.")
+            print(f"ERROR: Postern APK missing at {apk_path}")
             return
 
         serial = serial_override or getattr(backend, "last_started_serial", None)
@@ -234,7 +253,7 @@ class MainMenu:
             except Exception:
                 serial = None
         if not serial:
-            print("No ADB device detected; trying ldconsole installapp fallback...")
+            print("No ADB device; trying ldconsole installapp...")
             if self._verify_postern_console(instance_name, backend, pkg):
                 return True
             ok = self._install_postern_via_console(instance_name, backend, apk_path, instance_running)
@@ -246,11 +265,11 @@ class MainMenu:
             out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
         except Exception as exc:
             self.logger.error("ADB shell failed: %s", exc)
-            print(f"ADB shell failed: {exc}")
+            print(f"ERROR: ADB shell failed: {exc}")
             out = ""
 
         if out and "package:" in out:
-            print(f"Postern already installed ({pkg}).")
+            print("Postern present.")
             return True
 
         print(f"Installing Postern from {apk_path} ...")
@@ -263,7 +282,7 @@ class MainMenu:
             print("Postern installed.")
         else:
             msg = result.stderr.strip() or result.stdout.strip() or f"Exit code {result.returncode}"
-            print(f"Postern install failed: {msg}")
+            print(f"ERROR: Postern install failed: {msg}")
             # Try ldconsole installapp as fallback if instance is running (or even if adb missing)
             self._install_postern_via_console(instance_name, backend, apk_path, instance_running)
             return False
@@ -273,7 +292,7 @@ class MainMenu:
     def _install_postern_via_console(self, instance_name, backend, apk_path: Path, instance_running: bool):
         if not apk_path.exists():
             return False
-        print("Trying ldconsole installapp fallback...")
+        print("Trying ldconsole installapp...")
         ok, msg = backend.install_app_via_console(instance_name, apk_path)
         print("ldconsole installapp:", "ok" if ok else f"failed ({msg})")
         return ok
@@ -282,24 +301,24 @@ class MainMenu:
         try:
             out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
             if out and "package:" in out:
-                print(f"Verified Postern via adb: {out}")
+                print("Postern verify via adb: ok")
                 return True
             else:
-                print(f"Postern verification via adb failed; pm path output: {out or 'empty'}")
+                print("ERROR: Postern verify via adb failed.")
                 return False
         except Exception as exc:
             self.logger.error("ADB verification failed: %s", exc)
-            print(f"ADB verification failed: {exc}")
+            print(f"ERROR: ADB verification failed: {exc}")
             return False
 
     def _verify_postern_console(self, instance_name: str, backend, pkg: str):
-        print("Trying ldconsole runapp to verify Postern...")
+        print("ldconsole runapp verify...")
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         if ok:
-            print("Postern launch via ldconsole succeeded (verification).")
+            print("Postern verify via ldconsole: ok")
             return True
         else:
-            print(f"Postern verification via ldconsole failed: {msg}")
+            print(f"ERROR: Postern verify via ldconsole failed: {msg}")
             return False
 
     def _launch_postern(self, instance_name: str, backend):
@@ -315,7 +334,7 @@ class MainMenu:
             except Exception:
                 serial = None
         if serial:
-            print("Opening Postern via adb monkey...")
+            print("Launch Postern via adb monkey...")
             try:
                 out = backend.adb.shell(
                     f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
@@ -323,9 +342,9 @@ class MainMenu:
                 print(f"adb launch output: {out}")
                 return
             except Exception as exc:
-                print(f"ADB launch failed: {exc}")
+                print(f"ERROR: ADB launch failed: {exc}")
 
-        print("Opening Postern via ldconsole runapp...")
+        print("Launch Postern via ldconsole runapp...")
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
 
