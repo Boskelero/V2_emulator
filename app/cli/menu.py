@@ -13,6 +13,9 @@ from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
 from app.core.env import upsert_env
 from app.features.postern.config import run_poster_workflow
+from app.features.sockstun import ensure_sockstun_installed, is_sockstun_installed
+from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
+from app.features.sockstun.verify_ip import verify_ip
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -49,6 +52,7 @@ class MainMenu:
             "9": self.exit_app,
             "10": self.test_ldplayer,
             "11": self.start_postern,
+            "12": self.install_sockstun,
         }
         self.running = True
 
@@ -253,6 +257,73 @@ class MainMenu:
         run_poster_workflow(serial=serial, adb=backend.adb, logger=self.logger.getChild("postern"))
         print("SUCCESS: Postern ready.")
 
+    def install_sockstun(self):
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return
+
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return
+
+        serial = getattr(backend, "last_started_serial", None)
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+
+        sockstun_logger = self.logger.getChild("sockstun")
+        already_installed = is_sockstun_installed(
+            backend=backend,
+            serial=serial,
+            logger=sockstun_logger,
+        )
+
+        ok = ensure_sockstun_installed(
+            backend=backend,
+            instance_name=instance_name,
+            serial=serial,
+            logger=sockstun_logger,
+        )
+        if not ok:
+            print("ERROR: Sockstun install failed.")
+            return
+
+        # refresh serial after potential install / device change
+        serial = getattr(backend, "last_started_serial", serial)
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+
+        self._launch_sockstun(instance_name, backend)
+
+        if serial and is_sockstun_installed(backend=backend, serial=serial, logger=sockstun_logger):
+            try:
+                ok_proxy, proxy_line = set_sockstun_proxy(serial=serial, adb=backend.adb, logger=sockstun_logger)
+            except Exception as exc:
+                print(f"ERROR: Failed to set Sockstun proxy: {exc}")
+                return
+            if ok_proxy:
+                proxy_label = proxy_line or "unknown proxy"
+                if already_installed:
+                    print(f"SUCCESS: Sockstun already installed; proxy set to {proxy_label}.")
+                else:
+                    print(f"SUCCESS: Sockstun installed and opened; proxy set to {proxy_label}.")
+                ip = verify_ip(adb=backend.adb, serial=serial)
+                if not ip:
+                    print("WARNING: IP check failed on device (no host fallback).")
+            else:
+                print("WARNING: Sockstun opened but proxy could not be set.")
+        else:
+            print("WARNING: Sockstun installed, but no ADB serial to set/verify proxy.")
+
     def exit_app(self):
         self.running = False
         print("Bye!")
@@ -271,6 +342,7 @@ class MainMenu:
         print("9) Exit")
         print("10) Test LDPlayer (start/stop instance)")
         print("11) Start Postern")
+        print("12) Install Sockstun")
 
     # Postern helper -----------------------------------------------------
     def _ensure_postern_installed(self, instance_name, backend, instance_running: bool, serial_override=None):
@@ -384,6 +456,33 @@ class MainMenu:
                 print(f"ERROR: ADB launch failed: {exc}")
 
         print("Launch Postern via ldconsole runapp...")
+        ok, msg = backend.run_app_via_console(instance_name, pkg)
+        print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
+
+    def _launch_sockstun(self, instance_name: str, backend):
+        pkg = os.getenv("SOCKSTUN_PACKAGE", "hev.sockstun")
+        serial = getattr(backend, "last_started_serial", None)
+        if not serial:
+            port = getattr(backend, "last_started_adb_port", None)
+            if port:
+                backend._adb_connect_port(port)  # type: ignore[attr-defined]
+            try:
+                serials = backend.adb.devices()
+                serial = serials[0] if serials else None
+            except Exception:
+                serial = None
+
+        if serial:
+            print("Launch Sockstun via adb monkey...")
+            try:
+                backend.adb.shell(
+                    f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
+                )
+                return
+            except Exception as exc:
+                print(f"ERROR: ADB launch failed: {exc}")
+
+        print("Launch Sockstun via ldconsole runapp...")
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
 

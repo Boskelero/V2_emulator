@@ -19,14 +19,14 @@ def _load_first_proxy() -> str | None:
 
 
 def set_proxy(serial: str, adb: ADBClient, logger=None) -> None:
-    """Stub: grab first proxy from list and store it for later use."""
+    """Grab first proxy from list, fill Postern proxy form, save."""
     if not serial:
         raise ValueError("ADB serial is required for rules tap")
 
     proxy_line = _load_first_proxy()
     if not proxy_line:
         print(f"ERROR: No proxy found in {PROXY_LIST_PATH}")
-        return
+        return False
     parts = proxy_line.split(":")
     host = parts[0] if len(parts) > 0 else ""
     port = parts[1] if len(parts) > 1 else ""
@@ -101,9 +101,9 @@ def set_proxy(serial: str, adb: ADBClient, logger=None) -> None:
     time.sleep(0.8)
     adb.shell("input tap 190 877", device=serial)
 
-    # Select HTTP
+    # Select Socks5
     time.sleep(0.5)
-    adb.shell("input tap 198 1430", device=serial)
+    adb.shell("input tap 130 1300", device=serial)
     time.sleep(0.5)
 
     # Set username
@@ -131,7 +131,10 @@ def set_proxy(serial: str, adb: ADBClient, logger=None) -> None:
     # Save
     time.sleep(0.5)
     adb.shell("input tap 500 1626", device=serial)
-    time.sleep(2)
+    time.sleep(2.0)
+
+    # quick sanity: stay on form a moment to let save finish
+    time.sleep(0.8)
 
 
 
@@ -143,7 +146,7 @@ def set_proxy(serial: str, adb: ADBClient, logger=None) -> None:
         logger.info("Set name (130,365) -> %s", (out or "").strip())
         logger.info("Set server address (130,365) -> %s", (out or "").strip())
         logger.info("Set port (135,698) -> %s", (out or "").strip())
-        logger.info("Set server type (190,877) -> %s", (out or "").strip())
+        logger.info("Set server type (130,1300) -> %s", (out or "").strip())
         logger.info("Set username (209,1040)")
         logger.info("Set password (196,1207)")
         logger.info("Save tap (500,1626)")

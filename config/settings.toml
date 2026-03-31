@@ -5,7 +5,7 @@ rotate_bytes = 1048576
 backups = 5
 
 [adb]
-executable = "adb"            # full path or rely on PATH
+executable = "C:/Users/boske/AppData/Local/Android/Sdk/platform-tools/adb.exe"  # full path or rely on PATH
 default_device = ""           # set to serial to pin, else leave blank
 
 [ldplayer]
