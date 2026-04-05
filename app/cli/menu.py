@@ -19,6 +19,13 @@ from app.features.sockstun import (
 )
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
+from app.features.telegram import (
+    check_proxy_ip_allowed,
+    ensure_telegram_installed,
+    is_telegram_installed,
+    launch_telegram,
+    load_telegram_config,
+)
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -53,6 +60,7 @@ class MainMenu:
             "8": self.test_ldplayer,
             "9": self.start_postern,
             "10": self.install_sockstun,
+            "11": self.install_telegram,
         }
         self.running = True
 
@@ -299,6 +307,54 @@ class MainMenu:
         else:
             print("WARNING: Sockstun installed, but no ADB serial to set/verify proxy.")
 
+    def install_telegram(self):
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return
+
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return
+
+        tg_logger = self.logger.getChild("telegram")
+        tg_cfg = load_telegram_config()
+
+        # Quick installed check first; if already installed we allow launch even if IP not whitelisted.
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+        already_installed = is_telegram_installed(backend=backend, serial=serial, config=tg_cfg, logger=tg_logger)
+
+        if not already_installed:
+            allowed, device_ip, host_ip, source = check_proxy_ip_allowed(
+                tg_cfg, tg_logger, adb=backend.adb, serial=serial
+            )
+            if not allowed:
+                msg = (
+                    "Telegram install blocked: unable to verify device IP via api.ipify.org "
+                    f"(device={device_ip or 'unknown'} host={host_ip or 'unknown'})."
+                )
+                print(msg)
+                tg_logger.error(msg)
+                return
+            if device_ip:
+                print(f"Device IP (via api.ipify.org): {device_ip}")
+
+        ok = ensure_telegram_installed(
+            backend=backend,
+            instance_name=instance_name,
+            config=tg_cfg,
+            serial=serial,
+            logger=tg_logger,
+            launch_after=True,
+            force_reinstall=True,
+        )
+        if not ok:
+            print("ERROR: Telegram install failed.")
+            return
+
+        print("Telegram launched.")
+
     def exit_app(self):
         self.running = False
         print("Bye!")
@@ -330,6 +386,7 @@ class MainMenu:
         print("8) Test LDPlayer (launch + ADB check)")
         print("9) Start Postern")
         print("10) Install Sockstun")
+        print("11) Telegram (install/open)")
 
     def _launch_postern(self, instance_name: str, backend):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
