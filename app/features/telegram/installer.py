@@ -244,6 +244,7 @@ def ensure_telegram_installed(
         combined = (result.stdout + "\n" + result.stderr).strip()
         adb_success = result.returncode == 0 or "success" in combined.lower()
         if adb_success:
+            print("Waiting for Telegram package to appear (adb)...")
             pkg_found = _wait_for_package(backend, serial, cfg.package, attempts=15, delay=0.8, logger=logger)
             if pkg_found:
                 detected_pkg = pkg_found
@@ -304,6 +305,7 @@ def ensure_telegram_installed(
 
     # Verify after ldconsole install (allow some boot time)
     if serial:
+        print("Waiting for Telegram package to appear (ldconsole)...")
         pkg_found = _wait_for_package(backend, serial, cfg.package, attempts=12, delay=1.0, logger=logger)
         if pkg_found:
             detected_pkg = pkg_found

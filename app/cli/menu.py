@@ -27,7 +27,12 @@ from app.features.telegram import (
     load_telegram_config,
 )
 from app.features.telegram.flow.start import enter_telegram
-from app.features.fivesim import FiveSimService, load_fivesim_config
+from app.features.telegram.flow.controller import start_controller
+from app.features.fivesim import (
+    FiveSimService,
+    load_fivesim_config,
+    create_account_record,
+)
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -369,17 +374,41 @@ class MainMenu:
 
         # refresh serial after launch attempts
         serial = getattr(backend, "last_started_serial", None) or self._get_any_serial(backend)
-        success, err = enter_telegram(adb=backend.adb, serial=serial, logger=tg_logger)
+        success, err = start_controller(adb=backend.adb, serial=serial, logger=tg_logger)
         if success:
-            print("Telegram launched.")
+            print("Telegram ready: SMS code screen detected.")
         else:
-            print(f"Telegram launch tap failed: {err or 'unknown error'}")
+            print(f"Telegram failed: {err or 'unknown error'}.")
 
     def activate_fivesim(self):
         print("Activating 5sim...")
         svc = FiveSimService(load_fivesim_config())
         num = svc.get_number()
         print(f"5sim number: {num.phone_number}")
+
+        # create/update account record
+        # proxy: reuse first proxy from proxy-list if available
+        proxy_path = Path("app/features/proxy/proxy-list.txt")
+        proxy_line = None
+        if proxy_path.exists():
+            for line in proxy_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    proxy_line = line
+                    break
+
+        # Telegram package detection: use last known from install (stored in env) or default
+        tg_pkg = os.getenv("TELEGRAM_PACKAGE", "org.telegram.messenger.web")
+
+        record_path = create_account_record(
+            phone_number=num.phone_number,
+            order_id=num.order_id or "dummy-order-001",
+            proxy_line=proxy_line,
+            package=tg_pkg,
+            country=num.country or "israel",
+            service=num.service or "telegram",
+        )
+        print(f"Account record created: {record_path}")
 
     def exit_app(self):
         self.running = False

@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import time
+from app.adb.client import ADBClient
+from app.features.fivesim import (
+    FiveSimService,
+    load_fivesim_config,
+    create_account_record,
+)
+
+
+def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
+    """
+    Get a 5sim number (stub), create the account record, and submit the phone number.
+    Returns (success, err, phone_key).
+    """
+    if not serial:
+        return False, "No ADB serial provided", None
+
+    # 1) Get dummy number (stub)
+    svc = FiveSimService(load_fivesim_config())
+    num = svc.get_number()
+
+    # 2) Create/update account record
+    record_path = create_account_record(
+        phone_number=num.phone_number,
+        order_id=num.order_id or "dummy-order-001",
+        proxy_line=None,
+        package="org.telegram.messenger.web",
+        country=num.country or "israel",
+        service=num.service or "telegram",
+    )
+    phone_key = num.phone_number.lstrip("+")
+    print(f"5sim number: {num.phone_number}")
+    print(f"Account record created: {record_path}")
+
+ 
+
+
+    # Set Phone number
+    enter_number = adb.shell("input tap 550 970", device=serial)
+    time.sleep(0.8)  # Wait for focus
+    adb.shell("input keyevent 123", device=serial)  # move end
+    for _ in range(16):
+        adb.shell("input keyevent 67", device=serial)  # backspace
+    time.sleep(0.2)
+    number = num.phone_number
+    if number:
+        adb.shell(f"input text {number}", device=serial)
+
+    time.sleep(0.5)
+    submit_number = adb.shell("input tap 950 1100", device=serial)
+    time.sleep(1.5)
+
+    time.sleep(0.5)
+    is_this_correct_number = adb.shell("input tap 900 859", device=serial)
+    time.sleep(1.5)
+
+    time.sleep(0.5)
+    pls_allow_read_call_logs = adb.shell("input tap 850 1350", device=serial)
+    time.sleep(1.5)
+
+    # Tg step 7
+    time.sleep(0.5)
+    access_phone_logs = adb.shell("input tap 820 1142", device=serial)
+    time.sleep(1.5)
+
+    #Submitted waiting for response from Telegram now....
+
+    if logger:
+        logger.info("Entering phone number tap (550,970) -> %s", (number or "").strip())
+        logger.info("Submitting phone number tap (950,1100) -> %s", (submit_number or "").strip())
+        logger.info("Approving number tap (900,859) -> %s", (is_this_correct_number or "").strip())
+        logger.info("Approving call logs tap (850,1350) -> %s", (pls_allow_read_call_logs or "").strip())
+        logger.info("Approving phone logs tap (850,1350) -> %s", (access_phone_logs or "").strip())
+
+    return True, None, phone_key

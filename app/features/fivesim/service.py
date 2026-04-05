@@ -1,38 +1,29 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Optional
 
 from .config import FiveSimConfig, load_fivesim_config
-
-
-@dataclass(frozen=True)
-class FiveSimNumber:
-    phone_number: str
-    order_id: Optional[str] = None
-    country: Optional[str] = None
-    service: Optional[str] = None
-    status: str = "stub"
+from .models import FiveSimNumber
 
 
 class FiveSimService:
-    """Stub/dummy 5sim service for CLI scaffolding."""
+    """Stub 5sim service scaffold for future real API integration."""
 
     def __init__(self, config: FiveSimConfig | None = None):
         self.config = config or load_fivesim_config()
 
     # Stub implementations -------------------------------------------------
-    def get_balance(self) -> float | None:
+    def get_balance(self) -> Optional[float]:
         return None
 
     def get_number(self, country: Optional[str] = None, service: Optional[str] = None) -> FiveSimNumber:
         number = "+972502575344"
         return FiveSimNumber(
             phone_number=number,
-            order_id="stub-order-id",
+            order_id="dummy-order-001",
             country=country or self.config.default_country,
             service=service or self.config.default_service,
-            status="stub",
+            status="NUMBER_RESERVED",
         )
 
     def get_code(self, order_id: str):
