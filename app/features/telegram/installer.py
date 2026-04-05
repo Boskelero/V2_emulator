@@ -14,6 +14,7 @@ from app.features.telegram.config import TelegramConfig, load_telegram_config
 from app.features.sockstun.verify_ip import verify_ip as device_verify_ip
 
 
+
 def check_proxy_ip_allowed(
     config: TelegramConfig,
     logger=None,
