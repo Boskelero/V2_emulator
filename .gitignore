@@ -43,3 +43,7 @@ config/postern.apk
 # OS
 .DS_Store
 Thumbs.db
+
+
+config/telegram.apk
+config/*.apk
