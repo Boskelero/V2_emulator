@@ -23,25 +23,32 @@ def check_proxy_ip_allowed(
     serial: Optional[str] = None,
 ) -> Tuple[bool, Optional[str], Optional[str], str]:
     """
-    Return (allowed?, device_ip, host_ip, source_used).
-    Allowed when device IP can be resolved via api.ipify.org inside the emulator.
-    Host IP is logged for awareness but not used to block.
+    Return (allowed?, device_ip, host_ip, reason).
+    Allowed only when device_ip and host_ip exist and differ.
     """
     device_ip = None
-    source = "device"
 
     if adb:
         device_ip = device_verify_ip(adb=adb, serial=serial, print_result=False)
 
     host_ip = _host_ip_quiet()
 
-    allowed = device_ip is not None
     if not device_ip:
-        source = "device-missing"
+        reason = "blocked-device-ip-missing"
+        allowed = False
+    elif not host_ip:
+        reason = "blocked-host-ip-missing"
+        allowed = False
+    elif device_ip == host_ip:
+        reason = "blocked-ip-match-host"
+        allowed = False
+    else:
+        reason = "allowed-proxy-active"
+        allowed = True
 
     if logger:
-        logger.info("Telegram IP check: device=%s host=%s allowed=%s", device_ip, host_ip, allowed)
-    return allowed, device_ip, host_ip, source
+        logger.info("Telegram IP check: device=%s host=%s allowed=%s reason=%s", device_ip, host_ip, allowed, reason)
+    return allowed, device_ip, host_ip, reason
 
 
 def _host_ip_quiet(timeout: int = 8) -> Optional[str]:

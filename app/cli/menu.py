@@ -26,6 +26,8 @@ from app.features.telegram import (
     launch_telegram,
     load_telegram_config,
 )
+from app.features.telegram.flow.start import enter_telegram
+from app.features.fivesim import FiveSimService, load_fivesim_config
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -61,6 +63,7 @@ class MainMenu:
             "9": self.start_postern,
             "10": self.install_sockstun,
             "11": self.install_telegram,
+            "12": self.activate_fivesim,
         }
         self.running = True
 
@@ -326,19 +329,30 @@ class MainMenu:
         already_installed = is_telegram_installed(backend=backend, serial=serial, config=tg_cfg, logger=tg_logger)
 
         if not already_installed:
-            allowed, device_ip, host_ip, source = check_proxy_ip_allowed(
+            print("Checking proxy IP...")
+            allowed, device_ip, host_ip, reason = check_proxy_ip_allowed(
                 tg_cfg, tg_logger, adb=backend.adb, serial=serial
             )
             if not allowed:
-                msg = (
-                    "Telegram install blocked: unable to verify device IP via api.ipify.org "
-                    f"(device={device_ip or 'unknown'} host={host_ip or 'unknown'})."
+                print("Blocked: proxy is not active.")
+                if reason == "blocked-ip-match-host":
+                    print("Device IP matches host IP.")
+                elif reason == "blocked-device-ip-missing":
+                    print("Device IP missing.")
+                elif reason == "blocked-host-ip-missing":
+                    print("Host IP missing.")
+                else:
+                    print("Proxy check failed.")
+                print("Telegram install/open aborted.")
+                tg_logger.error(
+                    "Telegram blocked by proxy gate: device_ip=%s host_ip=%s reason=%s",
+                    device_ip,
+                    host_ip,
+                    reason,
                 )
-                print(msg)
-                tg_logger.error(msg)
                 return
             if device_ip:
-                print(f"Device IP (via api.ipify.org): {device_ip}")
+                print(f"Device IP: {device_ip}")
 
         ok = ensure_telegram_installed(
             backend=backend,
@@ -353,7 +367,19 @@ class MainMenu:
             print("ERROR: Telegram install failed.")
             return
 
-        print("Telegram launched.")
+        # refresh serial after launch attempts
+        serial = getattr(backend, "last_started_serial", None) or self._get_any_serial(backend)
+        success, err = enter_telegram(adb=backend.adb, serial=serial, logger=tg_logger)
+        if success:
+            print("Telegram launched.")
+        else:
+            print(f"Telegram launch tap failed: {err or 'unknown error'}")
+
+    def activate_fivesim(self):
+        print("Activating 5sim...")
+        svc = FiveSimService(load_fivesim_config())
+        num = svc.get_number()
+        print(f"5sim number: {num.phone_number}")
 
     def exit_app(self):
         self.running = False
@@ -387,6 +413,7 @@ class MainMenu:
         print("9) Start Postern")
         print("10) Install Sockstun")
         print("11) Telegram (install/open)")
+        print("12) Activate 5sim")
 
     def _launch_postern(self, instance_name: str, backend):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
