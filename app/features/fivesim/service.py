@@ -17,7 +17,7 @@ class FiveSimService:
         return None
 
     def get_number(self, country: Optional[str] = None, service: Optional[str] = None) -> FiveSimNumber:
-        number = "+972502575344"
+        number = "+5573991970186"
         return FiveSimNumber(
             phone_number=number,
             order_id="dummy-order-001",

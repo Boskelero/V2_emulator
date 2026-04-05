@@ -1,6 +1,6 @@
 {
-  "phone_number": "+972502575344",
-  "phone_key": "972502575344",
+  "phone_number": "+972507286032",
+  "phone_key": "972507286032",
   "provider": "5sim",
   "order_id": "dummy-order-001",
   "status": "FAILED",
@@ -14,7 +14,12 @@
     "password": null
   },
   "telegram": {
-    "code_requested": true
+    "package": "org.telegram.messenger.web",
+    "app_opened": true,
+    "phone_entered": false,
+    "code_requested": false,
+    "code_received": false,
+    "logged_in": false
   },
   "pyrogram": {
     "session_string": null,
@@ -26,7 +31,7 @@
     "reason": "email_prompt"
   },
   "timestamps": {
-    "created_at": "2026-04-05T20:11:37.015068+00:00",
-    "updated_at": "2026-04-05T20:29:02.702344+00:00"
+    "created_at": "2026-04-05T20:32:48.539224+00:00",
+    "updated_at": "2026-04-05T20:33:13.542286+00:00"
   }
 }
