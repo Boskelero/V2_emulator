@@ -6,10 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.adb.client import ADBClient
-
-
-def _resolve_apk_path() -> Path:
-    return Path(os.getenv("SOCKSTUN_APK", "config/sockstun.apk"))
+from app.features.sockstun.config import SockstunConfig, load_sockstun_config
 
 
 def _pick_serial(backend) -> Optional[str]:
@@ -37,20 +34,27 @@ def _is_installed(backend, serial: Optional[str], pkg: Optional[str], pkg_filter
         return False
 
 
-def ensure_sockstun_installed(*, backend, instance_name: str, logger=None, serial: Optional[str] = None) -> bool:
+def ensure_sockstun_installed(
+    *,
+    backend,
+    instance_name: str,
+    config: SockstunConfig | None = None,
+    logger=None,
+    serial: Optional[str] = None,
+) -> bool:
     """
     Ensure Sockstun APK is installed on the target device.
     - Checks via ADB (pm path / pm list packages).
     - Installs via adb install -r when a serial is available.
     - Falls back to ldconsole installapp if ADB path is unavailable.
     """
-    apk_path = _resolve_apk_path()
+    config = config or load_sockstun_config()
+    apk_path = config.apk_path
     if not apk_path.exists():
         print(f"ERROR: Sockstun APK missing at {apk_path}")
         return False
-
-    pkg = os.getenv("SOCKSTUN_PACKAGE")
-    pkg_filter = os.getenv("SOCKSTUN_PACKAGE_FILTER", "sockstun")
+    pkg = config.package
+    pkg_filter = config.package_filter
 
     serial = serial or _pick_serial(backend)
     if not serial:
@@ -106,10 +110,11 @@ def ensure_sockstun_installed(*, backend, instance_name: str, logger=None, seria
     return True
 
 
-def is_sockstun_installed(*, backend, serial: Optional[str] = None, logger=None) -> bool:
+def is_sockstun_installed(*, backend, serial: Optional[str] = None, config: SockstunConfig | None = None, logger=None) -> bool:
     """Lightweight installed check using pm path/list packages."""
-    pkg = os.getenv("SOCKSTUN_PACKAGE")
-    pkg_filter = os.getenv("SOCKSTUN_PACKAGE_FILTER", "sockstun")
+    config = config or load_sockstun_config()
+    pkg = config.package
+    pkg_filter = config.package_filter
     serial = serial or _pick_serial(backend)
     if not serial:
         if logger:

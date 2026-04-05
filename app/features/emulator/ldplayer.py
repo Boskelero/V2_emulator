@@ -226,19 +226,40 @@ class LDPlayerBackend(DeviceBackend):
         return False, None
 
     def wait_for_adb_port(self, before: Set[str], adb_port: int | None, timeout: int = 90, interval: int = 5) -> str | None:
-        """Repeatedly try adb connect to port and return newly detected serial, else None."""
-        if not adb_port:
-            return None
+        """Repeatedly try adb connect to port(s) and return newly detected serial, else None.
+
+        LDPlayer list2 sometimes reports a port that is *not* the real ADB port (e.g. 28528),
+        while the actual listener remains on the standard 5555. We therefore try the reported
+        port first, then fall back to common LDPlayer/Nox ports.
+        """
+        if adb_port is None:
+            candidate_ports = []
+        else:
+            candidate_ports = [adb_port]
+        # Add common fallback ports (deduped)
+        for p in (5555, 62001):
+            if p not in candidate_ports:
+                candidate_ports.append(p)
+
         start_ts = time.time()
+        idx = 0
         while time.time() - start_ts < timeout:
-            self._adb_connect_port(adb_port)
+            port = candidate_ports[idx % len(candidate_ports)]
+            self._adb_connect_port(port)
             try:
-                current = set(self.adb.devices())
+                devices = self.adb.devices()
+                current = set(devices)
             except FileNotFoundError:
                 return None
-            new_devices = current - before
-            if new_devices:
-                return sorted(new_devices)[0]
+            # If any device is visible, return the first one (even if not "new")
+            # to avoid looping forever when the device already existed in `before`.
+            if current:
+                # Prefer a newly appeared device, else fall back to first visible
+                new_devices = current - before
+                if new_devices:
+                    return sorted(new_devices)[0]
+                return sorted(current)[0]
+            idx += 1
             time.sleep(interval)
         return None
 

@@ -1,28 +1,28 @@
 from __future__ import annotations
 
-from pathlib import Path
 import time
 from app.adb.client import ADBClient
 
-PROXY_LIST_PATH = Path("app/features/proxy/proxy-list.txt")
+from app.features.sockstun.config import SockstunConfig, load_sockstun_config
 
 
-def _load_first_proxy() -> str | None:
-    if not PROXY_LIST_PATH.exists():
+def _load_first_proxy(path) -> str | None:
+    if not path.exists():
         return None
-    for line in PROXY_LIST_PATH.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line:
             return line
     return None
 
 
-def set_proxy(serial: str, adb: ADBClient, logger=None) -> tuple[bool, str | None]:
+def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None, logger=None) -> tuple[bool, str | None]:
     """Grab first proxy from list, fill SocksTun proxy form, save."""
     if not serial:
         raise ValueError("ADB serial is required for rules tap")
 
-    proxy_line = _load_first_proxy()
+    cfg = config or load_sockstun_config()
+    proxy_line = _load_first_proxy(cfg.proxy_list_path)
     if not proxy_line:
         print(f"ERROR: No proxy found in {PROXY_LIST_PATH}")
         return False, None

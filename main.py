@@ -6,7 +6,6 @@ from app.cli.menu import MainMenu
 from app.core.config import load_config
 from app.core.env import load_env_file, upsert_env
 from app.core.logging_config import setup_logging
-from app.accounts.service import AccountManager
 from app.features.emulator.manager import DeviceManager
 from app.jobs.service import JobService
 from app.features.proxy.service import ProxyManager
@@ -45,7 +44,6 @@ def build_cli():
 
     proxy_pool = ProxyPool()
     proxy_manager = ProxyManager(proxy_pool, logger.getChild("proxy"))
-    account_manager = AccountManager(logger.getChild("accounts"))
     job_service = JobService(logger.getChild("jobs"))
 
     _print_ready_message(config)
@@ -53,7 +51,6 @@ def build_cli():
     return MainMenu(
         device_manager=device_manager,
         proxy_manager=proxy_manager,
-        account_manager=account_manager,
         job_service=job_service,
         logger=logger.getChild("cli"),
         config=config,
@@ -88,7 +85,7 @@ def _handle_no_instances(ld_backend, logger) -> bool:
 
 def _print_ready_message(config):
     print("\nSetup complete. Ready to use LDPlayer instance:", config.ldplayer.default_instance)
-    print("Tip: Use option 10 to start/stop and verify ADB connectivity.")
+    print("Tip: Use option 8 to launch and verify ADB connectivity.")
 
 
 def _print_first_run_steps():
@@ -97,7 +94,7 @@ def _print_first_run_steps():
     print(" 2) Set ADB debugging to 'Open local connection'.")
     print(" 3) Enable Root permission.")
     print(" 4) Save settings, then close/restart the emulator.")
-    print(" 5) Rerun 'python main.py' and choose option 10 (Postern install/verify).")
+    print(" 5) Rerun 'python main.py' and choose option 8 (Test LDPlayer for ADB).")
 
 
 def _maybe_launch_ldmultiplayer(logger):

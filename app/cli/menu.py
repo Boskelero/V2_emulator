@@ -5,7 +5,6 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Dict
 
-from app.accounts.service import AccountManager
 from app.features.emulator.manager import DeviceManager
 from app.features.proxy.service import ProxyManager
 from app.jobs.service import JobService
@@ -13,7 +12,11 @@ from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
 from app.core.env import upsert_env
 from app.features.postern.config import run_poster_workflow
-from app.features.sockstun import ensure_sockstun_installed, is_sockstun_installed
+from app.features.sockstun import (
+    ensure_sockstun_installed,
+    is_sockstun_installed,
+    load_sockstun_config,
+)
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 
@@ -25,17 +28,16 @@ class MainMenu:
         *,
         device_manager: DeviceManager,
         proxy_manager: ProxyManager,
-        account_manager: AccountManager,
         job_service: JobService,
         logger,
         config,
     ):
         self.device_manager = device_manager
         self.proxy_manager = proxy_manager
-        self.account_manager = account_manager
         self.job_service = job_service
         self.logger = logger
         self.config = config
+        self.sockstun_cfg = load_sockstun_config()
 
         self.cycle_runner = CycleRunner(job_service, device_manager, proxy_manager, logger)
         self.diagnostics = Diagnostics(device_manager, logger)
@@ -45,14 +47,12 @@ class MainMenu:
             "2": self.run_cycle,
             "3": self.proxy_manager_menu,
             "4": self.emulator_manager_menu,
-            "5": self.account_manager_menu,
-            "6": self.show_logs,
-            "7": self.settings_menu,
-            "8": self.run_diagnostics,
-            "9": self.exit_app,
-            "10": self.test_ldplayer,
-            "11": self.start_postern,
-            "12": self.install_sockstun,
+            "5": self.settings_menu,
+            "6": self.run_diagnostics,
+            "7": self.exit_app,
+            "8": self.test_ldplayer,
+            "9": self.start_postern,
+            "10": self.install_sockstun,
         }
         self.running = True
 
@@ -110,16 +110,7 @@ class MainMenu:
                 ok = self.device_manager.stop_instance(target, name)
                 print("Stop result:", "ok" if ok else "failed")
 
-    def account_manager_menu(self):
-        print("Account manager is not implemented yet. TODO: CRUD, assignment, status.")
-
-    def show_logs(self):
-        path = self.config.logging.file_path
-        print(f"Logs at {path} (console shows warnings/errors).")
-
     def settings_menu(self):
-        from pathlib import Path
-
         print("Config loaded from", self.config_path_display())
         print("Default LDPlayer instance:", self.config.ldplayer.default_instance)
         print("Environment overrides: LOG_LEVEL, LOG_FILE, ADB_PATH, LDPLAYER_CONSOLE, LDPLAYER_INSTANCE")
@@ -189,15 +180,12 @@ class MainMenu:
             _print_adb_enable_steps()
             print("No ADB device; will try ldconsole fallback.")
 
-        installed = self._ensure_postern_installed(name, backend, running, serial_override=serial)
-
-        if installed and running:
-            self._launch_postern(name, backend)
-            print("SUCCESS: Instance running; Postern opened.")
+        if running and serial:
+            print(f"SUCCESS: Instance running; ADB connected: {serial}")
         elif running:
-            print("WARNING: Instance running; Postern not verified.")
+            print("WARNING: Instance running; ADB not reachable.")
         else:
-            print("ERROR: Instance not running; Postern skipped.")
+            print("ERROR: Instance not running.")
 
     def start_postern(self):
         backend = self.device_manager.backends.get("ldplayer")
@@ -212,13 +200,7 @@ class MainMenu:
             return
 
         # Get any reachable device (uses last_started_serial if present)
-        serial = getattr(backend, "last_started_serial", None)
-        if not serial:
-            try:
-                devices = backend.adb.devices()
-                serial = devices[0] if devices else None
-            except Exception:
-                serial = None
+        serial = self._get_any_serial(backend)
         if not serial:
             print("ERROR: No ADB device available for Postern setup.")
             return
@@ -268,24 +250,21 @@ class MainMenu:
             print("ERROR: No LDPlayer instance configured.")
             return
 
-        serial = getattr(backend, "last_started_serial", None)
-        if not serial:
-            try:
-                devices = backend.adb.devices()
-                serial = devices[0] if devices else None
-            except Exception:
-                serial = None
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
 
         sockstun_logger = self.logger.getChild("sockstun")
+        sockstun_cfg = self.sockstun_cfg
         already_installed = is_sockstun_installed(
             backend=backend,
             serial=serial,
+            config=sockstun_cfg,
             logger=sockstun_logger,
         )
 
         ok = ensure_sockstun_installed(
             backend=backend,
             instance_name=instance_name,
+            config=sockstun_cfg,
             serial=serial,
             logger=sockstun_logger,
         )
@@ -294,19 +273,15 @@ class MainMenu:
             return
 
         # refresh serial after potential install / device change
-        serial = getattr(backend, "last_started_serial", serial)
-        if not serial:
-            try:
-                devices = backend.adb.devices()
-                serial = devices[0] if devices else None
-            except Exception:
-                serial = None
+        serial = getattr(backend, "last_started_serial", None) or self._ensure_ldplayer_serial(backend, instance_name)
 
-        self._launch_sockstun(instance_name, backend)
+        self._launch_sockstun(instance_name, backend, sockstun_cfg)
 
-        if serial and is_sockstun_installed(backend=backend, serial=serial, logger=sockstun_logger):
+        if serial and is_sockstun_installed(backend=backend, serial=serial, config=sockstun_cfg, logger=sockstun_logger):
             try:
-                ok_proxy, proxy_line = set_sockstun_proxy(serial=serial, adb=backend.adb, logger=sockstun_logger)
+                ok_proxy, proxy_line = set_sockstun_proxy(
+                    serial=serial, adb=backend.adb, config=sockstun_cfg, logger=sockstun_logger
+                )
             except Exception as exc:
                 print(f"ERROR: Failed to set Sockstun proxy: {exc}")
                 return
@@ -329,122 +304,36 @@ class MainMenu:
         print("Bye!")
 
     # Helpers -------------------------------------------------------------
+    def _get_any_serial(self, backend):
+        """Return last known or first visible ADB serial for the backend."""
+        serial = getattr(backend, "last_started_serial", None)
+        if serial:
+            return serial
+        port = getattr(backend, "last_started_adb_port", None)
+        if port:
+            backend._adb_connect_port(port)  # type: ignore[attr-defined]
+        try:
+            devices = backend.adb.devices()
+            return devices[0] if devices else None
+        except Exception:
+            return None
+
     def _print_header(self):
         print("\n=== Automation CLI ===")
         print("1) New job")
         print("2) Run cycle")
         print("3) Proxy manager")
         print("4) Emulator manager")
-        print("5) Account manager")
-        print("6) Logs and reports")
-        print("7) Settings")
-        print("8) Diagnostics")
-        print("9) Exit")
-        print("10) Test LDPlayer (start/stop instance)")
-        print("11) Start Postern")
-        print("12) Install Sockstun")
-
-    # Postern helper -----------------------------------------------------
-    def _ensure_postern_installed(self, instance_name, backend, instance_running: bool, serial_override=None):
-        pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
-        apk_path = Path(os.getenv("POSTERN_APK", "config/postern.apk"))
-        if not apk_path.exists():
-            print(f"ERROR: Postern APK missing at {apk_path}")
-            return
-
-        serial = serial_override or getattr(backend, "last_started_serial", None)
-        if not serial:
-            # try connecting using recorded adb_port if available
-            port = getattr(backend, "last_started_adb_port", None)
-            if port:
-                backend._adb_connect_port(port)  # type: ignore[attr-defined]
-            # fallback: pick first visible device
-            try:
-                serials = backend.adb.devices()
-                serial = serials[0] if serials else None
-            except Exception:
-                serial = None
-        if not serial:
-            print("No ADB device; trying ldconsole installapp...")
-            if self._verify_postern_console(instance_name, backend, pkg):
-                return True
-            ok = self._install_postern_via_console(instance_name, backend, apk_path, instance_running)
-            verified = self._verify_postern_console(instance_name, backend, pkg)
-            return ok and verified
-
-        print(f"Using ADB device: {serial}")
-        try:
-            out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
-        except Exception as exc:
-            self.logger.error("ADB shell failed: %s", exc)
-            print(f"ERROR: ADB shell failed: {exc}")
-            out = ""
-
-        if out and "package:" in out:
-            print("Postern present.")
-            return True
-
-        print(f"Installing Postern from {apk_path} ...")
-        result = subprocess.run(
-            [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0:
-            print("Postern installed.")
-        else:
-            msg = result.stderr.strip() or result.stdout.strip() or f"Exit code {result.returncode}"
-            print(f"ERROR: Postern install failed: {msg}")
-            # Try ldconsole installapp as fallback if instance is running (or even if adb missing)
-            self._install_postern_via_console(instance_name, backend, apk_path, instance_running)
-            return False
-        # Verify install via adb if available
-        return self._verify_postern_adb(pkg, backend, serial)
-
-    def _install_postern_via_console(self, instance_name, backend, apk_path: Path, instance_running: bool):
-        if not apk_path.exists():
-            return False
-        print("Trying ldconsole installapp...")
-        ok, msg = backend.install_app_via_console(instance_name, apk_path)
-        print("ldconsole installapp:", "ok" if ok else f"failed ({msg})")
-        return ok
-
-    def _verify_postern_adb(self, pkg: str, backend, serial: str):
-        try:
-            out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
-            if out and "package:" in out:
-                print("Postern verify via adb: ok")
-                return True
-            else:
-                print("ERROR: Postern verify via adb failed.")
-                return False
-        except Exception as exc:
-            self.logger.error("ADB verification failed: %s", exc)
-            print(f"ERROR: ADB verification failed: {exc}")
-            return False
-
-    def _verify_postern_console(self, instance_name: str, backend, pkg: str):
-        print("ldconsole runapp verify...")
-        ok, msg = backend.run_app_via_console(instance_name, pkg)
-        if ok:
-            print("Postern verify via ldconsole: ok")
-            return True
-        else:
-            print(f"ERROR: Postern verify via ldconsole failed: {msg}")
-            return False
+        print("5) Settings")
+        print("6) Diagnostics")
+        print("7) Exit")
+        print("8) Test LDPlayer (launch + ADB check)")
+        print("9) Start Postern")
+        print("10) Install Sockstun")
 
     def _launch_postern(self, instance_name: str, backend):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
-        serial = getattr(backend, "last_started_serial", None)
-        if not serial:
-            port = getattr(backend, "last_started_adb_port", None)
-            if port:
-                backend._adb_connect_port(port)  # type: ignore[attr-defined]
-            try:
-                serials = backend.adb.devices()
-                serial = serials[0] if serials else None
-            except Exception:
-                serial = None
+        serial = self._get_any_serial(backend)
         if serial:
             print("Launch Postern via adb monkey...")
             try:
@@ -459,18 +348,9 @@ class MainMenu:
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
 
-    def _launch_sockstun(self, instance_name: str, backend):
-        pkg = os.getenv("SOCKSTUN_PACKAGE", "hev.sockstun")
-        serial = getattr(backend, "last_started_serial", None)
-        if not serial:
-            port = getattr(backend, "last_started_adb_port", None)
-            if port:
-                backend._adb_connect_port(port)  # type: ignore[attr-defined]
-            try:
-                serials = backend.adb.devices()
-                serial = serials[0] if serials else None
-            except Exception:
-                serial = None
+    def _launch_sockstun(self, instance_name: str, backend, config):
+        pkg = config.package
+        serial = self._get_any_serial(backend)
 
         if serial:
             print("Launch Sockstun via adb monkey...")
@@ -485,6 +365,55 @@ class MainMenu:
         print("Launch Sockstun via ldconsole runapp...")
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
+
+    def _ensure_ldplayer_serial(self, backend, instance_name: str):
+        """
+        Try to start the instance and attach ADB so option 10 can set proxy.
+        Mirrors the lightweight flow from test_ldplayer but without prompts.
+        """
+        serial = self._get_any_serial(backend)
+        if serial:
+            return serial
+
+        try:
+            backend.launch_no_adb(instance_name, timeout=45)
+        except Exception:
+            pass
+
+        instances = list(backend.list_instances())
+        inst = next((i for i in instances if i.name == instance_name), None)
+        port = getattr(inst, "adb_port", None)
+
+        if port:
+            try:
+                before = set()
+                try:
+                    before = set(backend.adb.devices())
+                except Exception:
+                    before = set()
+                serial = backend.wait_for_adb_port(before, port, timeout=90, interval=5)
+                if serial:
+                    backend.last_started_serial = serial
+                    backend.last_started_adb_port = port
+                    return serial
+                backend._adb_connect_port(port)  # type: ignore[attr-defined]
+                serials = backend.adb.devices()
+                if serials:
+                    backend.last_started_serial = serials[0]
+                    backend.last_started_adb_port = port
+                    return serials[0]
+            except Exception:
+                pass
+
+        try:
+            serials = backend.adb.devices()
+            if serials:
+                backend.last_started_serial = serials[0]
+                backend.last_started_adb_port = port
+                return serials[0]
+        except Exception:
+            return None
+        return None
 
     def config_path_display(self) -> str:
         return str(getattr(self.config, "source_path", "config/settings.toml"))
