@@ -17,6 +17,7 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
             logger.info("my.telegram api form stub invoked (no adb/serial, skipped)")
         return False
 
+    print('STarting api_form_stub')
     account = load_current_account_record()
     phone_key = account.get("phone_key") if account else None
 

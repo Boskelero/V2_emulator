@@ -36,6 +36,7 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         "This phone number is banned",
         "phone number is banned",
         "number is banned",
+        "Too many attempts,"
     ]
     sms_request_keys = [
         "Check your Telegram messages",
