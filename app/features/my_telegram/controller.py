@@ -61,16 +61,6 @@ def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial
     _store_confirmation_code(phone_key, code)
 
     print("Telegram: login code extracted.")
-    print("Returning to my.telegram...")
-    adb.shell(f"am start -a android.intent.action.VIEW -d {url}", device=serial)
-    time.sleep(1.5)
-
-    if not enter_confirmation_code(adb=adb, serial=serial, code=code, logger=logger):
-        print("my.telegram: failed to enter confirmation code.")
-        return False
-
-    print("my.telegram: confirmation code entered.")
-
     api_form_stub(logger=logger)
     print("my.telegram scaffold ready.")
     return True

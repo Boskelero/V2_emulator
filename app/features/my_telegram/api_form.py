@@ -4,6 +4,7 @@ import string
 import time
 from app.adb.client import ADBClient
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+import re
 
 
 def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, logger=None):
@@ -30,13 +31,25 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
 
     # App api_id field (tap only placeholder)
     time.sleep(0.5)
-    api_id_field = adb.shell("input tap 570 715", device=serial)
+    adb.shell("input tap 500 725", device=serial)  # requested coords
     time.sleep(1.0)
+    api_id_val, api_id_reason = _extract_api_value(adb, serial, kind="id", logger=logger)
+    if not api_id_val:
+        if logger:
+            logger.warning("api_id_not_found: %s", api_id_reason or "")
+        print("ERROR: api_id_not_found")
+        return False
 
     # App api_hash field (tap only placeholder)
     time.sleep(0.3)
-    api_hash_field = adb.shell("input tap 570 1000", device=serial)
+    adb.shell("input tap 500 1000", device=serial)  # requested coords
     time.sleep(1.0)
+    api_hash_val, api_hash_reason = _extract_api_value(adb, serial, kind="hash", logger=logger)
+    if not api_hash_val:
+        if logger:
+            logger.warning("api_hash_not_found: %s", api_hash_reason or "")
+        print("ERROR: api_hash_not_found")
+        return False
 
     # App title field + text
     time.sleep(0.3)
@@ -60,6 +73,8 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
                     **(account.get("my_telegram", {}) if account else {}),
                     "app_title": app_title_val,
                     "short_name": short_name_val,
+                    "api_id": api_id_val,
+                    "api_hash": api_hash_val,
                 }
             },
         )
@@ -67,10 +82,13 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
     if logger:
         logger.info("my.telegram api form stub invoked")
         logger.info("Go to API development tools (570,1247) -> %s", (go_to_api_tools or '').strip())
-        logger.info("api_id tap (570,715) -> %s", (api_id_field or '').strip())
-        logger.info("api_hash tap (570,1000) -> %s", (api_hash_field or '').strip())
+        logger.info("api_id captured -> %s", api_id_val)
+        logger.info("api_hash captured -> %s", api_hash_val)
         logger.info("app_title filled (570,1278) -> %s", app_title_val)
         logger.info("short_name filled (570,1500) -> %s", short_name_val)
+    print("[+] my.telegram API created successfully")
+    print(f"    API ID: {api_id_val}")
+    print(f"    API HASH: {api_hash_val}")
     return True
 
 
@@ -81,3 +99,22 @@ def _rand(n: int) -> str:
 def _escape(text: str) -> str:
     # adb input text uses %s for space; keep alnum so no spaces expected
     return text.replace(" ", "%s")
+
+
+def _extract_api_value(adb: ADBClient, serial: str, *, kind: str, logger=None) -> tuple[str | None, str | None]:
+    """
+    Dump UI and extract api_id (numeric) or api_hash (alnum, 16-40 chars).
+    """
+    try:
+        adb.shell("uiautomator dump /sdcard/api_dump.xml", device=serial)
+        xml = adb.shell("cat /sdcard/api_dump.xml", device=serial) or ""
+    except Exception as exc:
+        return None, f"dump_failed: {exc}"
+
+    if kind == "id":
+        m = re.search(r"\b(\d{5,15})\b", xml)
+        return (m.group(1), None) if m else (None, "api_id_not_found")
+    if kind == "hash":
+        m = re.search(r"\b([A-Za-z0-9]{16,40})\b", xml)
+        return (m.group(1), None) if m else (None, "api_hash_not_found")
+    return None, "api_capture_failed"

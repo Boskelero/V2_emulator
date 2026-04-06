@@ -9,7 +9,8 @@ from app.adb.client import ADBClient
 
 def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, logger=None) -> Tuple[bool, Optional[str], Optional[str]]:
     """
-    Open the official 'Telegram' chat and extract the my.telegram web login code.
+    Open the Telegram chat (fixed coords), extract the web login code,
+    return to the existing my.telegram page, and paste the code.
     Returns (ok, code, reason).
     """
     if not serial:
@@ -17,95 +18,60 @@ def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, logger
 
     _dismiss_common_popups(adb=adb, serial=serial, logger=logger)
 
-    if not _open_official_chat(adb=adb, serial=serial, logger=logger):
-        return False, None, "chat_not_found"
+    if not _open_chat_by_coords(adb=adb, serial=serial, logger=logger):
+        return False, None, "chat_open_failed"
 
-    code = _extract_code(adb=adb, serial=serial, logger=logger)
-    if not code:
-        return False, None, "code_not_found"
+    code_ok, code = _tap_and_extract_code(adb=adb, serial=serial, logger=logger)
+    if not code_ok or not code:
+        return False, None, code or "code_not_found"
+
+    if not _return_to_existing_mytelegram(adb=adb, serial=serial, logger=logger):
+        return False, None, "browser_return_failed"
+
+    if not _paste_code_into_mytelegram(adb=adb, serial=serial, code=code, logger=logger):
+        return False, None, "paste_back_failed"
+
     return True, code, None
 
 
-def _open_official_chat(*, adb: ADBClient, serial: str, logger=None) -> bool:
+def _open_chat_by_coords(*, adb: ADBClient, serial: str, logger=None) -> bool:
     """
-    From the chat list, tap the official 'Telegram' chat using uiautomator dump text match.
+    Open the Telegram chat using fixed coordinates (no text matching).
     """
     try:
-        adb.shell("uiautomator dump /sdcard/tg_list.xml", device=serial)
-        xml = adb.shell("cat /sdcard/tg_list.xml", device=serial) or ""
-
-
-
-    except Exception as exc:
-        if logger:
-            logger.debug("uiautomator dump (chat list) failed: %s", exc)
-        return False
-
-    bounds = _find_bounds_for_text(xml, "Telegram")
-    if not bounds:
-        if logger:
-            logger.info("Official Telegram chat not found in chat list dump.")
-        return False
-
-    x, y = _center(bounds)
-    # Allow a moment for UI to settle before tapping.
-    time.sleep(1.0)
-    try:
-        adb.shell(f"input tap {x} {y}", device=serial)
+        adb.shell("input tap 550 520", device=serial)  # provided chat row coords
         time.sleep(1.2)
-        # Verify we left the list; if still on list, tap once more.
-        adb.shell("uiautomator dump /sdcard/tg_list_check.xml", device=serial)
-        check_xml = adb.shell("cat /sdcard/tg_list_check.xml", device=serial) or ""
-        # If still on list, optionally a second tap happens elsewhere; removed mandatory fallback.
+        # simple re-tap once if still on list (best-effort)
+        adb.shell("uiautomator dump /sdcard/tg_check.xml", device=serial)
+        xml = adb.shell("cat /sdcard/tg_check.xml", device=serial) or ""
+        if "Search Chats" in xml:
+            adb.shell("input tap 550 520", device=serial)
+            time.sleep(1.0)
         return True
     except Exception as exc:
         if logger:
-            logger.debug("tap Telegram chat failed: %s", exc)
+            logger.debug("chat open tap failed: %s", exc)
         return False
 
 
-def _extract_code(*, adb: ADBClient, serial: str, logger=None) -> Optional[str]:
+def _tap_and_extract_code(*, adb: ADBClient, serial: str, logger=None) -> Tuple[bool, Optional[str]]:
     """
-    Read latest message in the opened Telegram chat and extract the web login code.
+    Tap the known message area and extract the login code from the chat dump.
     """
     try:
-        # Ensure the Telegram chat is open (tap the row area)
-        adb.shell("input tap 500 525", device=serial)
-        time.sleep(1.2)
-
-        # Dump chat view after opening
+        adb.shell("input tap 190 1112", device=serial)  # provided code/message area coords
+        time.sleep(1.0)
         adb.shell("uiautomator dump /sdcard/tg_chat.xml", device=serial)
         xml = adb.shell("cat /sdcard/tg_chat.xml", device=serial) or ""
-
     except Exception as exc:
         if logger:
-            logger.debug("uiautomator dump (chat) failed: %s", exc)
-        return None
+            logger.debug("code tap or dump failed: %s", exc)
+        return False, "code_tap_failed"
 
-    # Primary: phrase-based capture
-    pattern_phrase = re.compile(r"login code[:\\s]+([A-Za-z0-9]{4,})", re.IGNORECASE)
-    m = pattern_phrase.search(xml)
-    if m:
-        code = m.group(1)
-        if logger:
-            logger.info("login code extracted via phrase pattern: %s", code)
-        return code
-
-    # Fallback: find line after login code phrase
-    lines = [ln.strip() for ln in xml.splitlines() if ln.strip()]
-    for idx, line in enumerate(lines):
-        if "login code" in line.lower():
-            # next non-empty token line
-            for nxt in lines[idx + 1 : idx + 4]:
-                token = _extract_token(nxt)
-                if token:
-                    if logger:
-                        logger.info("login code extracted via next-line token: %s", token)
-                    return token
-
-    if logger:
-        logger.info("login code not found in chat dump.")
-    return None
+    code = _extract_code_from_xml(xml, logger)
+    if not code:
+        return False, "code_not_found"
+    return True, code
 
 
 def _dismiss_common_popups(*, adb: ADBClient, serial: str, logger=None) -> None:
@@ -125,27 +91,50 @@ def _dismiss_common_popups(*, adb: ADBClient, serial: str, logger=None) -> None:
             logger.debug("popup clear failed: %s", exc)
 
 
-def _extract_token(text: str) -> Optional[str]:
-    m = re.search(r"\b([A-Za-z0-9]{4,})\b", text)
-    return m.group(1) if m else None
+def _extract_code_from_xml(xml: str, logger=None) -> Optional[str]:
+    # look for a 4-8 digit code or alnum token near "login code"
+    m = re.search(r"login code[:\s]+([A-Za-z0-9]{4,})", xml, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    m = re.search(r"\b([0-9]{4,8})\b", xml)
+    if m:
+        return m.group(1)
+    return None
 
 
-def _find_bounds_for_text(xml: str, needle: str):
+def _return_to_existing_mytelegram(*, adb: ADBClient, serial: str, logger=None) -> bool:
     """
-    Return bounds tuple (x1,y1,x2,y2) for first node whose text contains needle (case-sensitive match).
+    Bring the existing my.telegram browser task to foreground without opening a new tab.
     """
-    # Look for text="...needle..." bounds="[x1,y1][x2,y2]"
-    pattern = re.compile(rf'text="[^"]*{re.escape(needle)}[^"]*".*?bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"')
-    m = pattern.search(xml)
-    if not m:
-        return None
-    return tuple(int(g) for g in m.groups())
+    try:
+        adb.shell("input keyevent 187", device=serial)  # APP_SWITCH
+        time.sleep(0.5)
+        adb.shell("input tap 200 400", device=serial)  # select previous task card
+        time.sleep(1.0)
+        return True
+    except Exception as exc:
+        if logger:
+            logger.debug("return to my.telegram failed: %s", exc)
+        return False
 
 
-def _center(bounds) -> tuple[int, int]:
-    x1, y1, x2, y2 = bounds
-    return (x1 + x2) // 2, (y1 + y2) // 2
+def _paste_code_into_mytelegram(*, adb: ADBClient, serial: str, code: str, logger=None) -> bool:
+    """
+    Focus the existing confirmation code field in my.telegram and type the code.
+    """
+    try:
+        adb.shell("input tap 540 780", device=serial)  # code field area
+        time.sleep(0.3)
+        for _ in range(10):
+            adb.shell("input keyevent 67", device=serial)
+        adb.shell(f"input text {code}", device=serial)
+        time.sleep(0.5)
 
-
-def _contains_text(xml: str, text: str) -> bool:
-    return text.lower() in (xml or "").lower()
+        # Tap Sign In
+        adb.shell("input tap 200 1850", device=serial)
+        time.sleep(1.5)
+        return True
+    except Exception as exc:
+        if logger:
+            logger.debug("paste code into my.telegram failed: %s", exc)
+        return False

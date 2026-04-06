@@ -76,6 +76,7 @@ class MainMenu:
             "11": self.install_telegram,
             "12": self.activate_fivesim,
             "13": self.config_my_telegram,
+            "14": self.create_telegram_session,
         }
         self.running = True
 
@@ -571,6 +572,14 @@ class MainMenu:
             logger=self.logger.getChild("my_telegram"),
         )
 
+    def create_telegram_session(self):
+        from app.features.telegram.session import create_session
+
+        logger = self.logger.getChild("telegram_session")
+        ok = create_session(logger=logger)
+        if not ok:
+            print("Telegram session creation failed or was skipped.")
+
     def exit_app(self):
         self.running = False
         print("Bye!")
@@ -605,6 +614,7 @@ class MainMenu:
         print("11) Telegram (install/open)")
         print("12) Activate 5sim")
         print("13) Config my.telegram")
+        print("14) Create Telegram session")
 
     def _launch_postern(self, instance_name: str, backend):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")

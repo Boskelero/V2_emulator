@@ -14,11 +14,6 @@ def wait_for_confirmation_code_message(*, adb, serial, timeout: int = 40, interv
     Poll the browser page for a strong confirmation-code message.
     Returns (ok, reason). ok=True only when a confirmation message is found.
     """
-    # Temporary bypass to exercise downstream Telegram steps; remove when real detection is needed.
-    if True:
-        if logger:
-            logger.info("my.telegram confirmation check bypassed (dummy success).")
-        return True, None
 
     confirm_keys = [
         "Confirmation code",

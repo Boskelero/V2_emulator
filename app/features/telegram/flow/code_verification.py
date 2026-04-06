@@ -9,6 +9,8 @@ from app.features.fivesim import (
     FiveSimService,
     load_fivesim_config,
 )
+from app.features.fivesim.storage import move_account_to_failed, load_current_account_record, ACCOUNTS_ACTIVE_DIR
+from pathlib import Path
 
 
 def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> tuple[bool, str | None]:
@@ -21,8 +23,9 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
     if not serial:
         return False, "No ADB serial provided"
 
-    timeout = 40
+    timeout = 90  # allow more time for slow Telegram transitions
     interval = 2.0
+    warmup = 3.0  # initial pause before polling
     email_keys = [
         "Add Email",
         "Your email",
@@ -51,6 +54,7 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
     ]
 
     sms_request_tapped = False
+    time.sleep(warmup)
     end = time.time() + timeout
 
     while time.time() < end:
@@ -171,6 +175,19 @@ def enter_sms_code_from_fivesim(
         return False, "Missing order id"
 
     svc = FiveSimService(load_fivesim_config())
+    # If JSON already has sms_code, try it immediately.
+    existing_code = _load_sms_code(phone_key)
+    if existing_code:
+        ok = _enter_and_verify_code(adb, serial, existing_code, logger)
+        if ok:
+            update_account_record(
+                phone_key,
+                {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": existing_code},
+            )
+            return True, None
+        _fail_and_move(phone_key, "sms_code_input_failed", adb=adb, serial=serial, logger=logger)
+        return False, "sms_code_input_failed"
+
     end = time.time() + timeout
     last_status = None
 
@@ -187,18 +204,19 @@ def enter_sms_code_from_fivesim(
         update_order_status(order_id, status=order.status, sms=order.sms)
         code = _extract_code(order.sms)
         if code:
-            _focus_code_field(adb, serial, logger)
-            _type_code(adb, serial, code, logger)
-            update_account_record(
-                phone_key,
-                {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
-            )
-            update_order_status(order_id, status="CODE_RECEIVED", code=code, sms=order.sms)
-            try:
-                svc.finish_order(order_id)
-            except Exception:
-                pass
-            return True, None
+            if _enter_and_verify_code(adb, serial, code, logger):
+                update_account_record(
+                    phone_key,
+                    {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
+                )
+                update_order_status(order_id, status="CODE_RECEIVED", code=code, sms=order.sms)
+                try:
+                    svc.finish_order(order_id)
+                except Exception:
+                    pass
+                return True, None
+            _fail_and_move(phone_key, "sms_code_input_failed", adb=adb, serial=serial, logger=logger)
+            return False, "sms_code_input_failed"
 
         status_upper = (order.status or "").upper()
         if status_upper in {"CANCELED", "CANCELLED", "BANNED"}:
@@ -207,6 +225,7 @@ def enter_sms_code_from_fivesim(
         last_status = order.status
         time.sleep(interval)
 
+    _fail_and_move(phone_key, "sms_timeout", adb=adb, serial=serial, logger=logger)
     return False, f"SMS timeout ({last_status or 'no sms'})"
 
 
@@ -220,16 +239,31 @@ def _focus_code_field(adb: ADBClient, serial: str, logger=None) -> None:
             logger.debug("focus tap failed: %s", exc)
 
 
-def _type_code(adb: ADBClient, serial: str, code: str, logger=None) -> None:
+def _type_code(adb: ADBClient, serial: str, code: str, logger=None) -> bool:
+    code = str(code)
+    if not code:
+        return False
     try:
-        adb.shell("input keyevent 123", device=serial)  # move cursor end
-        adb.shell(f"input text {code}", device=serial)
+        # ensure focus and clear existing digits
+        adb.shell("input keyevent 122", device=serial)  # MOVE_HOME
+        for _ in range(12):
+            adb.shell("input keyevent 67", device=serial)  # DEL/BACKSPACE
+        time.sleep(0.2)
+
+        # type digit-by-digit to reduce drop risk
+        for ch in code:
+            adb.shell(f"input text {ch}", device=serial)
+            time.sleep(0.15)
+
         adb.shell("input keyevent 66", device=serial)  # ENTER
+        time.sleep(0.8)
         if logger:
             logger.info("Entered SMS code into Telegram.")
+        return True
     except Exception as exc:
         if logger:
             logger.warning("failed to enter code: %s", exc)
+        return False
 
 
 def _extract_code(messages) -> str | None:
@@ -246,3 +280,78 @@ def _extract_code(messages) -> str | None:
 def _find_digits(text: str) -> str | None:
     m = re.search(r"\b(\d{4,8})\b", text)
     return m.group(1) if m else None
+
+
+def _load_sms_code(phone_key: str) -> str | None:
+    # try current account first
+    record = load_current_account_record() or {}
+    if record.get("phone_key") == phone_key:
+        return record.get("sms_code")
+    path = Path(ACCOUNTS_ACTIVE_DIR) / f"{phone_key}.json"
+    if path.exists():
+        import json
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+            return data.get("sms_code")
+        except Exception:
+            return None
+    return None
+
+
+def _verify_code_present(adb: ADBClient, serial: str, expected: str, logger=None) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/code_check.xml", device=serial)
+        xml = adb.shell("cat /sdcard/code_check.xml", device=serial) or ""
+        ok = expected in xml
+        if logger:
+            logger.info("code_field_check: expected_present=%s", ok)
+        return ok
+    except Exception as exc:
+        if logger:
+            logger.debug("code field verify failed: %s", exc)
+        return False
+
+
+def _detect_2fa_password(adb: ADBClient, serial: str, logger=None) -> bool:
+    phrases = [
+        "Your password",
+        "Two-Step Verification enabled",
+        "additional password",
+    ]
+    try:
+        adb.shell("uiautomator dump /sdcard/after_code.xml", device=serial)
+        xml = adb.shell("cat /sdcard/after_code.xml", device=serial) or ""
+        found = _match_any(xml, phrases) is not None
+        if found and logger:
+            logger.info("Detected 2FA password screen.")
+        return found
+    except Exception as exc:
+        if logger:
+            logger.debug("2FA detect failed: %s", exc)
+        return False
+
+
+def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, logger=None) -> bool:
+    _focus_code_field(adb, serial, logger)
+    if not _type_code(adb, serial, code, logger):
+        return False
+    if not _verify_code_present(adb, serial, code, logger):
+        return False
+    if _detect_2fa_password(adb, serial, logger):
+        _fail_and_move(None, "ACCOUNT_REQUIRES_2FA_PASSWORD", adb=adb, serial=serial, logger=logger, uninstall=True)
+        return False
+    return True
+
+
+def _fail_and_move(phone_key: str | None, reason: str, *, adb: ADBClient | None, serial: str | None, logger=None, uninstall: bool = False) -> None:
+    if phone_key:
+        update_account_record(
+            phone_key,
+            {"status": "FAILED", "failure": {"has_failed": True, "step": reason, "reason": reason}},
+        )
+        try:
+            move_account_to_failed(phone_key)
+        except Exception:
+            pass
+    if uninstall:
+        _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key or "", logger=logger)

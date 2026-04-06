@@ -236,13 +236,18 @@ def ensure_telegram_installed(
 
     if serial:
         print(f"Installing Telegram via adb from {apk_path} ...")
-        result = subprocess.run(
-            [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
-            capture_output=True,
-            text=True,
-        )
-        combined = (result.stdout + "\n" + result.stderr).strip()
-        adb_success = result.returncode == 0 or "success" in combined.lower()
+        try:
+            result = subprocess.run(
+                [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            combined = (result.stdout + "\n" + result.stderr).strip()
+            adb_success = result.returncode == 0 or "success" in combined.lower()
+        except subprocess.TimeoutExpired as exc:
+            combined = f"adb install timed out after {exc.timeout}s"
+            adb_success = False
         if adb_success:
             print("Waiting for Telegram package to appear (adb)...")
             pkg_found = _wait_for_package(backend, serial, cfg.package, attempts=15, delay=0.8, logger=logger)

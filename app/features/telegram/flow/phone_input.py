@@ -23,9 +23,10 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
     try:
         num = svc.get_number()
     except Exception as exc:
+        msg = _short_error(exc)
         if logger:
-            logger.error("5sim buy failed: %s", exc)
-        return False, f"5sim error: {exc}", None, None
+            logger.error("5sim buy failed: %s", msg)
+        return False, f"5sim error: {msg}", None, None
 
     # 2) Create/update account record
     record_path = create_account_record(
@@ -87,3 +88,12 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         logger.info("Approving phone logs tap (850,1350) -> %s", (access_phone_logs or "").strip())
 
     return True, None, phone_key, num.order_id
+
+
+def _short_error(exc: Exception) -> str:
+    text = str(exc)
+    if "<" in text:
+        text = text.split("<", 1)[0]
+    if "\n" in text:
+        text = text.splitlines()[0]
+    return (text or "unknown error")[:200]
