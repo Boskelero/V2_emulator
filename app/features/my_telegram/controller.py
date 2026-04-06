@@ -23,6 +23,18 @@ def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial
     phone_key = account.get("phone_key")
     tg_pkg = (account.get("telegram") or {}).get("package") or "org.telegram.messenger"
 
+    # Clear stale confirmation code at start of flow
+    update_account_record(
+        phone_key,
+        {
+            "my_telegram": {
+                **(account.get("my_telegram", {}) if account else {}),
+                "confirmation_code": None,
+                "confirmation_code_received": False,
+            }
+        },
+    )
+
     print("Starting my.telegram configuration...")
     print(f"Loaded active account: {phone_number}")
     start_page_stub(logger=logger)
@@ -50,7 +62,7 @@ def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial
     _launch_telegram(backend=backend, instance_name=instance_name, adb=adb, serial=serial, package=tg_pkg, logger=logger)
 
     print("Telegram: opening official Telegram chat...")
-    ok_code, code, reason = fetch_login_code_from_telegram(adb=adb, serial=serial, logger=logger)
+    ok_code, code, reason = fetch_login_code_from_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
     if not ok_code or not code:
         print("Telegram: could not extract login code.")
         if logger:

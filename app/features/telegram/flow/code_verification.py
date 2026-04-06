@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import re
+import random
 from app.adb.client import ADBClient
 from app.features.fivesim import (
     update_account_record,
@@ -179,7 +180,7 @@ def enter_sms_code_from_fivesim(
     # If JSON already has sms_code, try it immediately.
     existing_code = _load_sms_code(phone_key)
     if existing_code:
-        ok = _enter_and_verify_code(adb, serial, existing_code, logger)
+        ok = _enter_and_verify_code(adb, serial, existing_code, phone_key=phone_key, logger=logger)
         if ok:
             update_account_record(
                 phone_key,
@@ -205,7 +206,7 @@ def enter_sms_code_from_fivesim(
         update_order_status(order_id, status=order.status, sms=order.sms)
         code = _extract_code(order.sms)
         if code:
-            if _enter_and_verify_code(adb, serial, code, logger):
+            if _enter_and_verify_code(adb, serial, code, phone_key=phone_key, logger=logger):
                 update_account_record(
                     phone_key,
                     {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
@@ -313,6 +314,52 @@ def _verify_code_present(adb: ADBClient, serial: str, expected: str, logger=None
         return False
 
 
+def _detect_profile_info(adb: ADBClient, serial: str, logger=None) -> bool:
+    phrases = ["Profile info", "First name", "Last name"]
+    try:
+        adb.shell("uiautomator dump /sdcard/profile_info.xml", device=serial)
+        xml = adb.shell("cat /sdcard/profile_info.xml", device=serial) or ""
+        found = _match_any(xml, phrases) is not None
+        if found and logger:
+            logger.info("Detected profile info screen.")
+        return found
+    except Exception as exc:
+        if logger:
+            logger.debug("profile info detect failed: %s", exc)
+        return False
+
+
+def _handle_profile_info(adb: ADBClient, serial: str, phone_key: str | None, logger=None) -> bool:
+    name = _random_first_name()
+    try:
+        adb.shell("input tap 540 950", device=serial)  # focus first name field (best-effort)
+        time.sleep(0.3)
+        adb.shell("input keyevent 123", device=serial)
+        for _ in range(20):
+            adb.shell("input keyevent 67", device=serial)
+        adb.shell(f"input text {name}", device=serial)
+        time.sleep(0.5)
+        adb.shell("input tap 945 1800", device=serial)  # continue button
+        time.sleep(1.5)
+    except Exception as exc:
+        if logger:
+            logger.debug("profile submit failed: %s", exc)
+        _fail(phone_key or "", "profile_submit_failed")
+        return False
+
+    if phone_key:
+        update_account_record(
+            phone_key,
+            {"telegram": {"logged_in": True, "profile_first_name": name}, "status": "LOGIN_OK"},
+        )
+    return True
+
+
+def _random_first_name() -> str:
+    names = ["Alex", "Sam", "Max", "Leo", "Mia", "Ava", "Noah", "Liam", "Eli", "Zoe"]
+    return random.choice(names)
+
+
 def _detect_2fa_password(adb: ADBClient, serial: str, logger=None) -> bool:
     phrases = [
         "Your password",
@@ -332,10 +379,12 @@ def _detect_2fa_password(adb: ADBClient, serial: str, logger=None) -> bool:
         return False
 
 
-def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, logger=None) -> bool:
+def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: str | None = None, logger=None) -> bool:
     _focus_code_field(adb, serial, logger)
     if not _type_code(adb, serial, code, logger):
         return False
+    if _detect_profile_info(adb, serial, logger):
+        return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
     if not _verify_code_present(adb, serial, code, logger):
         return False
     if _detect_2fa_password(adb, serial, logger):

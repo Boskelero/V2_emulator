@@ -3,11 +3,12 @@ from __future__ import annotations
 import re
 import time
 from typing import Optional, Tuple
+from app.features.fivesim.storage import load_current_account_record, update_account_record
 
 from app.adb.client import ADBClient
 
 
-def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, logger=None) -> Tuple[bool, Optional[str], Optional[str]]:
+def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, phone_key: str | None = None, logger=None) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Open the Telegram chat (fixed coords), extract the web login code,
     return to the existing my.telegram page, and paste the code.
@@ -24,6 +25,9 @@ def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, logger
     code_ok, code = _tap_and_extract_code(adb=adb, serial=serial, logger=logger)
     if not code_ok or not code:
         return False, None, code or "code_not_found"
+
+    if not _save_mytelegram_code(phone_key, code, logger):
+        return False, None, "mytelegram_code_save_failed"
 
     if not _return_to_existing_mytelegram(adb=adb, serial=serial, logger=logger):
         return False, None, "browser_return_failed"
@@ -70,7 +74,11 @@ def _tap_and_extract_code(*, adb: ADBClient, serial: str, logger=None) -> Tuple[
 
     code = _extract_code_from_xml(xml, logger)
     if not code:
-        return False, "code_not_found"
+        return False, "mytelegram_code_extract_failed"
+    if not _is_valid_code(code):
+        if logger:
+            logger.warning("mytelegram_code_invalid: %s", code)
+        return False, "mytelegram_code_invalid"
     return True, code
 
 
@@ -92,14 +100,25 @@ def _dismiss_common_popups(*, adb: ADBClient, serial: str, logger=None) -> None:
 
 
 def _extract_code_from_xml(xml: str, logger=None) -> Optional[str]:
-    # look for a 4-8 digit code or alnum token near "login code"
-    m = re.search(r"login code[:\s]+([A-Za-z0-9]{4,})", xml, re.IGNORECASE)
-    if m:
-        return m.group(1)
-    m = re.search(r"\b([0-9]{4,8})\b", xml)
-    if m:
-        return m.group(1)
-    return None
+    """
+    Extract my.telegram confirmation code from chat XML.
+    - prefer tokens near code-related phrases
+    - prefer alphanumeric with both letters and digits
+    - avoid short numeric-only junk
+    """
+    lines = xml.splitlines()
+    code_lines = [ln for ln in lines if any(k in ln.lower() for k in ("code", "telegram"))]
+    candidates: list[str] = []
+    token_re = re.compile(r"\b([A-Za-z0-9]{4,32})\b")
+    for ln in code_lines:
+        for m in token_re.findall(ln):
+            candidates.append(m)
+    if logger:
+        logger.info("my.telegram code candidates found: %d", len(candidates))
+    best = _select_best_candidate(candidates)
+    if best and logger:
+        logger.info("my.telegram selected code candidate: %s", best)
+    return best
 
 
 def _return_to_existing_mytelegram(*, adb: ADBClient, serial: str, logger=None) -> bool:
@@ -138,3 +157,58 @@ def _paste_code_into_mytelegram(*, adb: ADBClient, serial: str, code: str, logge
         if logger:
             logger.debug("paste code into my.telegram failed: %s", exc)
         return False
+
+
+def _save_mytelegram_code(phone_key: str | None, code: str, logger=None) -> bool:
+    if not phone_key:
+        return False
+    try:
+        current = load_current_account_record() or {}
+        mt = current.get("my_telegram", {}) if current else {}
+        mt.update(
+            {
+                "confirmation_code": code,
+                "confirmation_code_received": True,
+                "confirmation_code_received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+        )
+        update_account_record(phone_key, {"my_telegram": mt})
+        # verify saved value
+        verify = load_current_account_record() or {}
+        saved = (verify.get("my_telegram") or {}).get("confirmation_code")
+        if saved != code:
+            if logger:
+                logger.warning("mytelegram_code_mismatch: extracted=%s saved=%s", code, saved)
+            return False
+        if logger:
+            logger.info("mytelegram confirmation code saved")
+        return True
+    except Exception as exc:
+        if logger:
+            logger.debug("mytelegram code save failed: %s", exc)
+        return False
+
+
+def _is_valid_code(code: str) -> bool:
+    if not code or len(code) < 4:
+        return False
+    # avoid short numeric-only tokens like "1080"
+    if code.isdigit() and len(code) < 6:
+        return False
+    return True
+
+
+def _select_best_candidate(candidates: list[str]) -> Optional[str]:
+    if not candidates:
+        return None
+    def score(tok: str) -> tuple:
+        has_letter = any(c.isalpha() for c in tok)
+        has_digit = any(c.isdigit() for c in tok)
+        length = len(tok)
+        return (
+            int(has_letter and has_digit),  # prefer mixed
+            length,  # prefer longer
+            int(has_letter),  # then letters
+        )
+    best = max(candidates, key=score)
+    return best

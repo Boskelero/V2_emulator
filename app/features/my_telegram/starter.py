@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 
+from .chrome_setup import ensure_chrome_ready
 
 def start_page_stub(*, logger=None):
     if logger:
@@ -94,6 +95,11 @@ def open_and_submit_phone(url: str, phone_number: str | None, *, adb, serial, lo
 
     adb.shell(f"am start -a android.intent.action.VIEW -d {url}", device=serial)
     time.sleep(2.0)
+
+    # Handle Chrome onboarding if present.
+    if not ensure_chrome_ready(adb=adb, serial=serial, logger=logger):
+        print("ERROR: Chrome first-run screen could not be dismissed.")
+        return False, "chrome_setup_failed"
 
     if not phone_number:
         return False, "no_phone"
