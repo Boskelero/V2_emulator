@@ -76,6 +76,7 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
                     "short_name": short_name_val,
                     "api_id": api_id_val,
                     "api_hash": api_hash_val,
+                    "configured": True,
                 }
             },
         )

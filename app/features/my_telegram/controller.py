@@ -8,6 +8,7 @@ from .api_form import api_form_stub
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 from app.features.telegram.installer import launch_telegram, load_telegram_config
 from app.features.telegram.flow.mytelegram_code import fetch_login_code_from_telegram
+from app.features.telegram.session import create_session
 
 
 def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial=None, logger=None) -> bool:
@@ -69,12 +70,27 @@ def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial
             logger.info("login code fetch failed: %s", reason)
         return False
 
-    # Persist code in account JSON
+    # Persist code in account JSON (belt-and-suspenders)
     _store_confirmation_code(phone_key, code)
 
     print("Telegram: login code extracted.")
-    api_form_stub(logger=logger)
-    print("my.telegram scaffold ready.")
+
+    # Run API form on the same device context
+    ok_api = api_form_stub(adb=adb, serial=serial, logger=logger)
+    if not ok_api:
+        print("ERROR: my.telegram API creation failed.")
+        return False
+
+    # Create Pyrogram session using existing session creator (provider pyrogram)
+    sess_logger = logger.getChild("session") if logger else None
+    ok_sess = create_session(provider="pyrogram", logger=sess_logger)
+    if not ok_sess:
+        print("ERROR: Pyrogram session creation failed.")
+        return False
+
+    print("[+] my.telegram configured successfully")
+    print("[+] API ID and API HASH saved")
+    print("We have generated a Pyrogram session for you, Sir.")
     return True
 
 

@@ -1,8 +1,8 @@
 {
-  "phone_number": "+447429866744",
-  "phone_key": "447429866744",
+  "phone_number": "+447365819589",
+  "phone_key": "447365819589",
   "provider": "fivesim",
-  "order_id": "983830070",
+  "order_id": "983889886",
   "status": "FAILED",
   "country": "england",
   "service": "telegram",
@@ -20,7 +20,7 @@
     "package": "org.telegram.messenger.web",
     "app_opened": true,
     "phone_entered": false,
-    "code_requested": true,
+    "code_requested": false,
     "code_received": false,
     "logged_in": false
   },
@@ -30,10 +30,7 @@
     "platform": "android",
     "api_id": null,
     "api_hash": null,
-    "configured": false,
-    "confirmation_code": "BrBMDhe77qE",
-    "confirmation_code_received": true,
-    "confirmation_code_received_at": "2026-04-06T15:22:21.660997+00:00"
+    "configured": false
   },
   "pyrogram": {
     "session_string": null,
@@ -41,11 +38,11 @@
   },
   "failure": {
     "has_failed": true,
-    "step": "sms_code_input_failed",
-    "reason": "sms_code_input_failed"
+    "step": "email_prompt",
+    "reason": "email_prompt"
   },
   "timestamps": {
-    "created_at": "2026-04-06T13:19:35.415257+00:00",
-    "updated_at": "2026-04-06T15:22:21.660997+00:00"
+    "created_at": "2026-04-06T15:41:05.639822+00:00",
+    "updated_at": "2026-04-06T15:41:30.516631+00:00"
   }
 }

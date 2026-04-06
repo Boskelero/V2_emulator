@@ -341,6 +341,9 @@ def _handle_profile_info(adb: ADBClient, serial: str, phone_key: str | None, log
         time.sleep(0.5)
         adb.shell("input tap 945 1800", device=serial)  # continue button
         time.sleep(1.5)
+        # follow-up popup/button
+        adb.shell("input tap 879 1806", device=serial)
+        time.sleep(1.0)
     except Exception as exc:
         if logger:
             logger.debug("profile submit failed: %s", exc)
