@@ -3,13 +3,16 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
+
+from .models import FiveSimOrder, FiveSimSMS
 
 ACCOUNTS_ACTIVE_DIR = Path("data/accounts/active")
 ACCOUNTS_SUCCESS_DIR = Path("data/accounts/success")
 ACCOUNTS_FAILED_DIR = Path("data/accounts/failed")
 RUNTIME_DIR = Path("data/runtime")
 CURRENT_POINTER = RUNTIME_DIR / "current_account.json"
+ORDERS_FILE = RUNTIME_DIR / "fivesim_orders.json"
 
 for p in (ACCOUNTS_ACTIVE_DIR, ACCOUNTS_SUCCESS_DIR, ACCOUNTS_FAILED_DIR, RUNTIME_DIR):
     p.mkdir(parents=True, exist_ok=True)
@@ -52,6 +55,9 @@ def create_account_record(
     package: str,
     country: str,
     service: str,
+    operator: str | None = None,
+    price: float | None = None,
+    status: str = "NUMBER_RESERVED",
 ) -> Path:
     phone_key = phone_number.lstrip("+")
     path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
@@ -61,12 +67,15 @@ def create_account_record(
     data = {
         "phone_number": phone_number,
         "phone_key": phone_key,
-        "provider": "5sim",
+        "provider": "fivesim",
         "order_id": order_id,
-        "status": "NUMBER_RESERVED",
+        "status": status,
         "country": country,
         "service": service,
+        "operator": operator,
+        "price": price,
         "proxy": _parse_proxy(proxy_line),
+        "sms": [],
         "telegram": {
             "package": package,
             "app_opened": True,
@@ -89,7 +98,7 @@ def create_account_record(
     }
 
     if existing:
-        data.update(existing)  # preserve any future data fields
+        data = _deep_merge(existing, data)  # preserve any future data fields
         data["timestamps"]["updated_at"] = now
 
     _write_json(path, data)
@@ -101,7 +110,7 @@ def update_account_record(phone_key: str, updates: Dict[str, Any]) -> None:
     path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
     data = _load_existing(path)
     now = _utc_now_iso()
-    data.update(updates)
+    data = _deep_merge(data, updates)
     timestamps = data.get("timestamps", {})
     timestamps["updated_at"] = now
     data["timestamps"] = timestamps
@@ -150,3 +159,102 @@ def _move_account(phone_key: str, dest_dir: Path) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
     src.replace(dest)
+
+
+# Order runtime storage --------------------------------------------------------
+def _load_orders() -> Dict[str, Any]:
+    if not ORDERS_FILE.exists():
+        return {}
+    try:
+        return json.loads(ORDERS_FILE.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        return {}
+
+
+def _write_orders(data: Dict[str, Any]) -> None:
+    ORDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ORDERS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def upsert_order(order) -> None:
+    orders = _load_orders()
+    now = _utc_now_iso()
+    sms_list = getattr(order, "sms", None) or []
+    order_id = getattr(order, "order_id", None) or getattr(order, "id", None)
+    if not order_id:
+        return
+    payload = {
+        "provider": "fivesim",
+        "order_id": order_id,
+        "phone_number": getattr(order, "phone_number", None) or getattr(order, "phone", None),
+        "country": getattr(order, "country", None),
+        "operator": getattr(order, "operator", None),
+        "product": getattr(order, "product", None),
+        "price": getattr(order, "price", None),
+        "status": getattr(order, "status", None),
+        "sms": [_sms_to_dict(s) for s in sms_list] if sms_list else [],
+        "created_at": getattr(order, "created_at", None) or now,
+        "updated_at": now,
+        "expires_at": getattr(order, "expires_at", None),
+    }
+    existing = orders.get(order.order_id, {})
+    orders[order.order_id] = _deep_merge(existing, payload)
+    _write_orders(orders)
+
+
+def update_order_status(
+    order_id: str,
+    *,
+    status: Optional[str] = None,
+    sms: Optional[List[FiveSimSMS]] = None,
+    code: Optional[str] = None,
+) -> None:
+    orders = _load_orders()
+    if order_id not in orders:
+        orders[order_id] = {"order_id": order_id, "provider": "fivesim"}
+    entry = orders[order_id]
+    if status:
+        entry["status"] = status
+    if sms is not None:
+        entry["sms"] = [_sms_to_dict(s) for s in sms]
+    if code:
+        entry["sms_code"] = code
+    entry["updated_at"] = _utc_now_iso()
+    orders[order_id] = entry
+    _write_orders(orders)
+
+
+def list_orders(active_only: bool = True) -> List[Dict[str, Any]]:
+    orders = _load_orders()
+    values = list(orders.values())
+    if not active_only:
+        return values
+    terminal = {"FINISHED", "CANCELED", "CANCELLED", "BANNED"}
+    return [o for o in values if (o.get("status") or "").upper() not in terminal]
+
+
+def get_order(order_id: str) -> Dict[str, Any] | None:
+    orders = _load_orders()
+    return orders.get(order_id)
+
+
+# Merging helper ---------------------------------------------------------------
+def _sms_to_dict(sms) -> Dict[str, Any]:
+    if isinstance(sms, dict):
+        return sms
+    return {
+        "text": getattr(sms, "text", None),
+        "code": getattr(sms, "code", None),
+        "sender": getattr(sms, "sender", None),
+        "created_at": getattr(sms, "created_at", None),
+    }
+
+
+def _deep_merge(base: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    result = dict(base) if base else {}
+    for k, v in (incoming or {}).items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result.get(k, {}), v)
+        else:
+            result[k] = v
+    return result

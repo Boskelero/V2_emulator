@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import time
+import re
 from app.adb.client import ADBClient
-from app.features.fivesim import update_account_record
+from app.features.fivesim import (
+    update_account_record,
+    update_order_status,
+    FiveSimService,
+    load_fivesim_config,
+)
 
 
 def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> tuple[bool, str | None]:
@@ -22,6 +28,11 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         "Your email",
         "Please enter your valid email address",
         "Sign in with Google",
+    ]
+    banned_keys = [
+        "This phone number is banned",
+        "phone number is banned",
+        "number is banned",
     ]
     sms_request_keys = [
         "Check your Telegram messages",
@@ -50,9 +61,18 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
             matched_email = _match_any(xml, email_keys)
             if matched_email:
                 _fail(phone_key, "email_prompt")
+                _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
                 if logger:
                     logger.info("classified_next_page=email_prompt via %s", matched_email)
                 return False, "email_prompt"
+
+            matched_banned = _match_any(xml, banned_keys)
+            if matched_banned:
+                _fail(phone_key, "banned_number")
+                _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+                if logger:
+                    logger.info("classified_next_page=banned_number via %s", matched_banned)
+                return False, "banned_number"
 
             matched_req = _match_any(xml, sms_request_keys)
             if matched_req and not sms_request_tapped:
@@ -90,6 +110,7 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         time.sleep(interval)
 
     _fail(phone_key, "code_prompt_timeout")
+    _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
     if logger:
         logger.info("classified_next_page=code_prompt_timeout")
     return False, "code_prompt_timeout"
@@ -108,3 +129,120 @@ def _match_any(text: str, phrases: list[str]) -> str | None:
             return p
     return None
 
+
+def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> None:
+    """
+    Best-effort uninstall of Telegram when flow hits a hard failure (e.g., email prompt).
+    Uses package from account record if available.
+    """
+    if not serial:
+        return
+    from app.features.fivesim.storage import load_current_account_record
+
+    pkg = "org.telegram.messenger"
+    record = load_current_account_record() or {}
+    if record.get("phone_key") == phone_key:
+        pkg = (record.get("telegram") or {}).get("package") or pkg
+    try:
+        adb.shell(f"pm uninstall {pkg}", device=serial)
+        if logger:
+            logger.info("Uninstalled Telegram package after failure: %s", pkg)
+    except Exception as exc:
+        if logger:
+            logger.debug("Telegram uninstall skipped/failed: %s", exc)
+
+
+def enter_sms_code_from_fivesim(
+    *,
+    adb: ADBClient,
+    serial: str | None,
+    phone_key: str,
+    order_id: str | None,
+    logger=None,
+    timeout: int = 120,
+    interval: float = 5.0,
+) -> tuple[bool, str | None]:
+    """
+    Poll 5sim for SMS, paste code into Telegram code field, and finish the order.
+    """
+    if not serial:
+        return False, "No ADB serial provided"
+    if not order_id:
+        return False, "Missing order id"
+
+    svc = FiveSimService(load_fivesim_config())
+    end = time.time() + timeout
+    last_status = None
+
+    while time.time() < end:
+        try:
+            order = svc.check_order(order_id)
+        except Exception as exc:
+            last_status = str(exc)
+            if logger:
+                logger.debug("check_order failed: %s", exc)
+            time.sleep(interval)
+            continue
+
+        update_order_status(order_id, status=order.status, sms=order.sms)
+        code = _extract_code(order.sms)
+        if code:
+            _focus_code_field(adb, serial, logger)
+            _type_code(adb, serial, code, logger)
+            update_account_record(
+                phone_key,
+                {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
+            )
+            update_order_status(order_id, status="CODE_RECEIVED", code=code, sms=order.sms)
+            try:
+                svc.finish_order(order_id)
+            except Exception:
+                pass
+            return True, None
+
+        status_upper = (order.status or "").upper()
+        if status_upper in {"CANCELED", "CANCELLED", "BANNED"}:
+            return False, f"Order {status_upper.lower()}"
+
+        last_status = order.status
+        time.sleep(interval)
+
+    return False, f"SMS timeout ({last_status or 'no sms'})"
+
+
+def _focus_code_field(adb: ADBClient, serial: str, logger=None) -> None:
+    # Best-effort tap to ensure focus on code input.
+    try:
+        adb.shell("input tap 540 900", device=serial)
+        time.sleep(0.4)
+    except Exception as exc:
+        if logger:
+            logger.debug("focus tap failed: %s", exc)
+
+
+def _type_code(adb: ADBClient, serial: str, code: str, logger=None) -> None:
+    try:
+        adb.shell("input keyevent 123", device=serial)  # move cursor end
+        adb.shell(f"input text {code}", device=serial)
+        adb.shell("input keyevent 66", device=serial)  # ENTER
+        if logger:
+            logger.info("Entered SMS code into Telegram.")
+    except Exception as exc:
+        if logger:
+            logger.warning("failed to enter code: %s", exc)
+
+
+def _extract_code(messages) -> str | None:
+    for msg in messages:
+        if getattr(msg, "code", None):
+            return str(msg.code)
+        text = getattr(msg, "text", "") or ""
+        code = _find_digits(text)
+        if code:
+            return code
+    return None
+
+
+def _find_digits(text: str) -> str | None:
+    m = re.search(r"\b(\d{4,8})\b", text)
+    return m.group(1) if m else None

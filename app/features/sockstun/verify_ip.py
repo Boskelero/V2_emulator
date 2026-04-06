@@ -62,10 +62,10 @@ def verify_ip(
         return None
 
     commands = [
-        "curl -s https://api.ipify.org",
-        "wget -q -O - https://api.ipify.org",
-        "toybox wget -q -O - https://api.ipify.org",
-        "busybox wget -q -O - https://api.ipify.org",
+        "curl -m 6 -s https://api.ipify.org",
+        "wget -T 6 -q -O - https://api.ipify.org",
+        "busybox wget -T 6 -q -O - https://api.ipify.org",
+        "toybox wget -T 6 -q -O - https://api.ipify.org",
     ]
 
     ip = None

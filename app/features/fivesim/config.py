@@ -20,7 +20,11 @@ DEFAULT_CONFIG_FILE = Path("config/fivesim.toml")
 class FiveSimConfig:
     api_key: str | None
     default_country: str
-    default_service: str
+    default_operator: str
+    default_product: str
+    base_url: str
+    request_timeout: float
+    max_retries: int
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -44,8 +48,19 @@ def load_fivesim_config(
         return env.get(key, "") or data.get(key.lower(), default) or default
 
     api_key = env.get("FIVESIM_API_KEY") or data.get("api_key")
-    default_country = _env("FIVESIM_COUNTRY", "il")
-    default_service = _env("FIVESIM_SERVICE", "telegram")
+    default_country = _env("FIVESIM_COUNTRY", "philippines")
+    default_operator = _env("FIVESIM_OPERATOR", "any")
+    default_product = _env("FIVESIM_SERVICE", "telegram")
+    base_url = _env("FIVESIM_BASE_URL", "https://5sim.net")
+    request_timeout = float(env.get("FIVESIM_TIMEOUT", data.get("timeout", 10.0)) or 10.0)
+    max_retries = int(env.get("FIVESIM_MAX_RETRIES", data.get("max_retries", 3)) or 3)
 
-    return FiveSimConfig(api_key=api_key, default_country=default_country, default_service=default_service)
-
+    return FiveSimConfig(
+        api_key=api_key,
+        default_country=default_country,
+        default_operator=default_operator,
+        default_product=default_product,
+        base_url=base_url.rstrip("/"),
+        request_timeout=request_timeout,
+        max_retries=max_retries,
+    )

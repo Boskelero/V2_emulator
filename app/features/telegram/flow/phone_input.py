@@ -6,31 +6,43 @@ from app.features.fivesim import (
     FiveSimService,
     load_fivesim_config,
     create_account_record,
+    upsert_order,
 )
 
 
 def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
     """
-    Get a 5sim number (stub), create the account record, and submit the phone number.
-    Returns (success, err, phone_key).
+    Buy a 5sim number, create the account record, and submit the phone number.
+    Returns (success, err, phone_key, order_id).
     """
     if not serial:
-        return False, "No ADB serial provided", None
+        return False, "No ADB serial provided", None, None
 
-    # 1) Get dummy number (stub)
-    svc = FiveSimService(load_fivesim_config())
-    num = svc.get_number()
+    cfg = load_fivesim_config()
+    svc = FiveSimService(cfg)
+    try:
+        num = svc.get_number()
+    except Exception as exc:
+        if logger:
+            logger.error("5sim buy failed: %s", exc)
+        return False, f"5sim error: {exc}", None, None
 
     # 2) Create/update account record
     record_path = create_account_record(
         phone_number=num.phone_number,
-        order_id=num.order_id or "dummy-order-001",
+        order_id=num.order_id or "unknown-order",
         proxy_line=None,
         package="org.telegram.messenger.web",
-        country=num.country or "israel",
-        service=num.service or "telegram",
+        country=num.country or cfg.default_country,
+        service=num.product or cfg.default_product,
+        operator=num.operator or cfg.default_operator,
+        price=num.price,
+        status=num.status or "NUMBER_RESERVED",
     )
     phone_key = num.phone_number.lstrip("+")
+    upsert_order(
+        num  # type: ignore[arg-type]
+    )  # structural compat: FiveSimNumber shares needed fields
     print(f"5sim number: {num.phone_number}")
     print(f"Account record created: {record_path}")
 
@@ -74,4 +86,4 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         logger.info("Approving call logs tap (850,1350) -> %s", (pls_allow_read_call_logs or "").strip())
         logger.info("Approving phone logs tap (850,1350) -> %s", (access_phone_logs or "").strip())
 
-    return True, None, phone_key
+    return True, None, phone_key, num.order_id
