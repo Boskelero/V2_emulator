@@ -69,6 +69,7 @@ class MainMenu:
             "10": self.install_sockstun,
             "11": self.install_telegram,
             "12": self.activate_fivesim,
+            "13": self.config_my_telegram,
         }
         self.running = True
 
@@ -409,6 +410,22 @@ class MainMenu:
             service=num.service or "telegram",
         )
         print(f"Account record created: {record_path}")
+        print(f"Active account set: {num.phone_number}")
+
+    def config_my_telegram(self):
+        from app.features.my_telegram import start_my_telegram_flow
+
+        backend = self.device_manager.backends.get("ldplayer")
+        serial = None
+        if backend:
+            serial = self._get_any_serial(backend) or getattr(backend, "last_started_serial", None)
+        start_my_telegram_flow(
+            backend=backend,
+            instance_name=self.config.ldplayer.default_instance,
+            adb=backend.adb if backend else None,
+            serial=serial,
+            logger=self.logger.getChild("my_telegram"),
+        )
 
     def exit_app(self):
         self.running = False
@@ -443,6 +460,7 @@ class MainMenu:
         print("10) Install Sockstun")
         print("11) Telegram (install/open)")
         print("12) Activate 5sim")
+        print("13) Config my.telegram")
 
     def _launch_postern(self, instance_name: str, backend):
         pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")

@@ -1,9 +1,9 @@
 {
-  "phone_number": "+972507286032",
-  "phone_key": "972507286032",
+  "phone_number": "+5573991970186",
+  "phone_key": "5573991970186",
   "provider": "5sim",
   "order_id": "dummy-order-001",
-  "status": "FAILED",
+  "status": "NUMBER_RESERVED",
   "country": "il",
   "service": "telegram",
   "proxy": {
@@ -21,17 +21,25 @@
     "code_received": false,
     "logged_in": false
   },
+  "my_telegram": {
+    "app_title": null,
+    "short_name": null,
+    "platform": "android",
+    "api_id": null,
+    "api_hash": null,
+    "configured": false
+  },
   "pyrogram": {
     "session_string": null,
     "session_saved_at": null
   },
   "failure": {
-    "has_failed": true,
-    "step": "email_prompt",
-    "reason": "email_prompt"
+    "has_failed": false,
+    "step": null,
+    "reason": null
   },
   "timestamps": {
-    "created_at": "2026-04-05T20:32:48.539224+00:00",
-    "updated_at": "2026-04-05T20:33:13.542286+00:00"
+    "created_at": "2026-04-05T21:34:10.232796+00:00",
+    "updated_at": "2026-04-05T21:34:10.232796+00:00"
   }
 }
