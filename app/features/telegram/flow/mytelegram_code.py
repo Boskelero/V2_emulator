@@ -43,15 +43,26 @@ def _open_chat_by_coords(*, adb: ADBClient, serial: str, logger=None) -> bool:
     Open the Telegram chat using fixed coordinates (no text matching).
     """
     try:
-        adb.shell("input tap 550 520", device=serial)  # provided chat row coords
-        time.sleep(1.2)
-        # simple re-tap once if still on list (best-effort)
+        print('Sleep 2.3')
+        time.sleep(2.3)  # settle
         adb.shell("uiautomator dump /sdcard/tg_check.xml", device=serial)
         xml = adb.shell("cat /sdcard/tg_check.xml", device=serial) or ""
-        if "Search Chats" in xml:
+        on_list = "Search Chats" in xml
+
+        adb.shell("input tap 550 520", device=serial)  # provided chat row coords
+        time.sleep(1.2)
+
+        adb.shell("uiautomator dump /sdcard/tg_check2.xml", device=serial)
+        xml2 = adb.shell("cat /sdcard/tg_check2.xml", device=serial) or ""
+        still_on_list = "Search Chats" in xml2
+        if still_on_list:
+            # one retry only
             adb.shell("input tap 550 520", device=serial)
             time.sleep(1.0)
-        return True
+            adb.shell("uiautomator dump /sdcard/tg_check3.xml", device=serial)
+            xml3 = adb.shell("cat /sdcard/tg_check3.xml", device=serial) or ""
+            still_on_list = "Search Chats" in xml3
+        return not still_on_list
     except Exception as exc:
         if logger:
             logger.debug("chat open tap failed: %s", exc)

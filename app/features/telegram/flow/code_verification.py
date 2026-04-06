@@ -10,7 +10,12 @@ from app.features.fivesim import (
     FiveSimService,
     load_fivesim_config,
 )
-from app.features.fivesim.storage import move_account_to_failed, load_current_account_record, ACCOUNTS_ACTIVE_DIR
+from app.features.fivesim.storage import (
+    move_account_to_failed,
+    load_current_account_record,
+    ACCOUNTS_ACTIVE_DIR,
+    ACCOUNTS_FAILED_DIR,
+)
 from pathlib import Path
 
 
@@ -66,16 +71,28 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
 
             matched_email = _match_any(xml, email_keys)
             if matched_email:
-                _fail(phone_key, "email_prompt")
-                _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+                _fail_and_move(
+                    phone_key,
+                    "email_prompt",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
                 if logger:
                     logger.info("classified_next_page=email_prompt via %s", matched_email)
                 return False, "email_prompt"
 
             matched_banned = _match_any(xml, banned_keys)
             if matched_banned:
-                _fail(phone_key, "banned_number")
-                _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+                _fail_and_move(
+                    phone_key,
+                    "banned_number",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
                 if logger:
                     logger.info("classified_next_page=banned_number via %s", matched_banned)
                 return False, "banned_number"
@@ -115,8 +132,14 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 logger.debug("code prompt check failed: %s", exc)
         time.sleep(interval)
 
-    _fail(phone_key, "code_prompt_timeout")
-    _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+    _fail_and_move(
+        phone_key,
+        "code_prompt_timeout",
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        uninstall=True,
+    )
     if logger:
         logger.info("classified_next_page=code_prompt_timeout")
     return False, "code_prompt_timeout"
@@ -139,16 +162,28 @@ def _match_any(text: str, phrases: list[str]) -> str | None:
 def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> None:
     """
     Best-effort uninstall of Telegram when flow hits a hard failure (e.g., email prompt).
-    Uses package from account record if available.
+    Uses package from account record if available (active or failed), otherwise defaults to web package.
     """
     if not serial:
         return
     from app.features.fivesim.storage import load_current_account_record
+    import json
 
-    pkg = "org.telegram.messenger"
+    pkg = "org.telegram.messenger.web"
     record = load_current_account_record() or {}
     if record.get("phone_key") == phone_key:
         pkg = (record.get("telegram") or {}).get("package") or pkg
+    else:
+        # try active or failed file directly
+        for base in (ACCOUNTS_ACTIVE_DIR, ACCOUNTS_FAILED_DIR):
+            path = base / f"{phone_key}.json"
+            if path.exists():
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8") or "{}")
+                    pkg = (data.get("telegram") or {}).get("package") or pkg
+                    break
+                except Exception:
+                    continue
     try:
         adb.shell(f"pm uninstall {pkg}", device=serial)
         if logger:
@@ -391,7 +426,14 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
     if not _verify_code_present(adb, serial, code, logger):
         return False
     if _detect_2fa_password(adb, serial, logger):
-        _fail_and_move(None, "ACCOUNT_REQUIRES_2FA_PASSWORD", adb=adb, serial=serial, logger=logger, uninstall=True)
+        _fail_and_move(
+            phone_key,
+            "ACCOUNT_REQUIRES_2FA_PASSWORD",
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            uninstall=True,
+        )
         return False
     return True
 

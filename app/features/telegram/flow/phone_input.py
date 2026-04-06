@@ -61,9 +61,19 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
     if number:
         adb.shell(f"input text {number}", device=serial)
 
-    time.sleep(0.5)
-    submit_number = adb.shell("input tap 950 1100", device=serial)
-    time.sleep(1.5)
+    time.sleep(0.6)  # let keyboard settle
+    submit_number = adb.shell("input tap 950 1100", device=serial)  # blue arrow
+    time.sleep(1.2)
+
+    # If still on phone page, retry submit once
+    if _still_on_phone_screen(adb, serial, logger):
+        time.sleep(0.8)
+        submit_number_retry = adb.shell("input tap 950 1100", device=serial)
+        time.sleep(1.2)
+        if logger:
+            logger.info("Submit retry tap (950,1100) -> %s", (submit_number_retry or "").strip())
+        if _still_on_phone_screen(adb, serial, logger):
+            return False, "phone_submit_failed", None, None
 
     time.sleep(0.5)
     is_this_correct_number = adb.shell("input tap 900 859", device=serial)
@@ -88,6 +98,20 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         logger.info("Approving phone logs tap (850,1350) -> %s", (access_phone_logs or "").strip())
 
     return True, None, phone_key, num.order_id
+
+
+def _still_on_phone_screen(adb: ADBClient, serial: str | None, logger=None) -> bool:
+    if not serial:
+        return False
+    phrases = ["Your phone number", "Enter your phone number", "Country", "Next"]
+    try:
+        adb.shell("uiautomator dump /sdcard/phone_screen.xml", device=serial)
+        xml = adb.shell("cat /sdcard/phone_screen.xml", device=serial) or ""
+        return any(p in xml for p in phrases)
+    except Exception as exc:
+        if logger:
+            logger.debug("phone screen detect failed: %s", exc)
+        return False
 
 
 def _short_error(exc: Exception) -> str:

@@ -96,6 +96,13 @@ def open_and_submit_phone(url: str, phone_number: str | None, *, adb, serial, lo
     adb.shell(f"am start -a android.intent.action.VIEW -d {url}", device=serial)
     time.sleep(2.0)
 
+    # Best-effort immediate onboarding tap to avoid dump hang on welcome screen.
+    try:
+        adb.shell("input tap 550 1595", device=serial)
+        time.sleep(1.0)
+    except Exception:
+        pass
+
     # Handle Chrome onboarding if present.
     if not ensure_chrome_ready(adb=adb, serial=serial, logger=logger):
         print("ERROR: Chrome first-run screen could not be dismissed.")
