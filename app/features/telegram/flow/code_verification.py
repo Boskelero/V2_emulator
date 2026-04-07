@@ -49,10 +49,12 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         "Tap to get a code via SMS",
         "We've sent the code to the Telegram app",
     ]
+    didnt_get_code_keys = [
+        "Didn't get the code?",
+    ]
     sms_success_keys = [
         "Enter code",
         "We've sent an SMS with an activation code",
-        "Didn't get the code?",
         "activation code to your phone",
         "Verification code",
         "Confirmation code",
@@ -96,6 +98,20 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 if logger:
                     logger.info("classified_next_page=banned_number via %s", matched_banned)
                 return False, "banned_number"
+
+            matched_didnt_get = _match_any(xml, didnt_get_code_keys)
+            if matched_didnt_get:
+                _fail_and_move(
+                    phone_key,
+                    "didnt_get_code",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
+                if logger:
+                    logger.info("classified_next_page=didnt_get_code via %s", matched_didnt_get)
+                return False, "didnt_get_code"
 
             matched_req = _match_any(xml, sms_request_keys)
             if matched_req and not sms_request_tapped:
@@ -162,17 +178,24 @@ def _match_any(text: str, phrases: list[str]) -> str | None:
 def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> None:
     """
     Best-effort uninstall of Telegram when flow hits a hard failure (e.g., email prompt).
-    Uses package from account record if available (active or failed), otherwise defaults to web package.
+    Tries packages from config + account record, falling back to both known ids.
     """
     if not serial:
         return
     from app.features.fivesim.storage import load_current_account_record
     import json
+    from app.features.telegram.config import load_telegram_config
 
-    pkg = "org.telegram.messenger.web"
+    cfg_pkg = load_telegram_config().package or "org.telegram.messenger"
+    candidates: list[str] = []
+    if cfg_pkg:
+        candidates.append(cfg_pkg)
+
     record = load_current_account_record() or {}
     if record.get("phone_key") == phone_key:
-        pkg = (record.get("telegram") or {}).get("package") or pkg
+        pkg = (record.get("telegram") or {}).get("package")
+        if pkg:
+            candidates.append(pkg)
     else:
         # try active or failed file directly
         for base in (ACCOUNTS_ACTIVE_DIR, ACCOUNTS_FAILED_DIR):
@@ -180,14 +203,29 @@ def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: 
             if path.exists():
                 try:
                     data = json.loads(path.read_text(encoding="utf-8") or "{}")
-                    pkg = (data.get("telegram") or {}).get("package") or pkg
+                    pkg = (data.get("telegram") or {}).get("package")
+                    if pkg:
+                        candidates.append(pkg)
                     break
                 except Exception:
                     continue
+
+    # Always try both known package ids as fallbacks.
+    candidates.extend(["org.telegram.messenger", "org.telegram.messenger.web"])
+
+    # Deduplicate while preserving order.
+    seen = set()
+    ordered_candidates = []
+    for p in candidates:
+        if p and p not in seen:
+            seen.add(p)
+            ordered_candidates.append(p)
+
     try:
-        adb.shell(f"pm uninstall {pkg}", device=serial)
-        if logger:
-            logger.info("Uninstalled Telegram package after failure: %s", pkg)
+        for pkg in ordered_candidates:
+            adb.shell(f"pm uninstall {pkg}", device=serial)
+            if logger:
+                logger.info("Uninstalled Telegram package after failure: %s", pkg)
     except Exception as exc:
         if logger:
             logger.debug("Telegram uninstall skipped/failed: %s", exc)
@@ -200,7 +238,7 @@ def enter_sms_code_from_fivesim(
     phone_key: str,
     order_id: str | None,
     logger=None,
-    timeout: int = 120,
+    timeout: int = 100,
     interval: float = 5.0,
 ) -> tuple[bool, str | None]:
     """
@@ -262,7 +300,8 @@ def enter_sms_code_from_fivesim(
         last_status = order.status
         time.sleep(interval)
 
-    _fail_and_move(phone_key, "sms_timeout", adb=adb, serial=serial, logger=logger)
+    reason = "sms_timeout_received" if (last_status or "").strip().upper() == "RECEIVED" else "sms_timeout"
+    _fail_and_move(phone_key, reason, adb=adb, serial=serial, logger=logger, uninstall=True)
     return False, f"SMS timeout ({last_status or 'no sms'})"
 
 
