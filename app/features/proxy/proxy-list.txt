@@ -1,3 +1,2 @@
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-944133144:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-281381265:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-934955540:5W6SknmcLM3C6Ps
+eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-565658258:5W6SknmcLM3C6Ps
+eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-903998937:5W6SknmcLM3C6Ps

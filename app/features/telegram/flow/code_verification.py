@@ -16,6 +16,7 @@ from app.features.fivesim.storage import (
     ACCOUNTS_ACTIVE_DIR,
     ACCOUNTS_FAILED_DIR,
 )
+from app.features.sockstun.config import load_sockstun_config
 from pathlib import Path
 
 
@@ -229,6 +230,99 @@ def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: 
     except Exception as exc:
         if logger:
             logger.debug("Telegram uninstall skipped/failed: %s", exc)
+
+
+def _maybe_uninstall_sockstun(*, adb: ADBClient, serial: str | None, logger=None) -> None:
+    """
+    Best-effort uninstall of Sockstun on hard failure.
+    """
+    if not serial:
+        return
+    cfg = load_sockstun_config()
+    candidates = [cfg.package or "hev.sockstun", "hev.sockstun"]
+
+    seen = set()
+    ordered_candidates = []
+    for p in candidates:
+        if p and p not in seen:
+            seen.add(p)
+            ordered_candidates.append(p)
+
+    try:
+        for pkg in ordered_candidates:
+            adb.shell(f"pm uninstall {pkg}", device=serial)
+            if logger:
+                logger.info("Uninstalled Sockstun package after failure: %s", pkg)
+            else:
+                print(f"Uninstalled Sockstun package after failure: {pkg}")
+    except Exception as exc:
+        if logger:
+            logger.debug("Sockstun uninstall skipped/failed: %s", exc)
+
+
+def _get_proxy_raw(phone_key: str | None) -> str | None:
+    if not phone_key:
+        return None
+    import json
+
+    for base in (ACCOUNTS_ACTIVE_DIR, ACCOUNTS_FAILED_DIR):
+        path = base / f"{phone_key}.json"
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8") or "{}")
+                raw = (data.get("proxy") or {}).get("raw")
+                if raw:
+                    return raw
+            except Exception:
+                continue
+
+    record = load_current_account_record() or {}
+    if record.get("phone_key") == phone_key:
+        return (record.get("proxy") or {}).get("raw")
+    return None
+
+
+def _remove_used_proxy(phone_key: str | None, logger=None) -> None:
+    cfg = load_sockstun_config()
+    path = cfg.proxy_list_path
+    if not path.exists():
+        if logger:
+            logger.info("Proxy list not found; skip removal (%s)", path)
+        return
+
+    target = _get_proxy_raw(phone_key)
+    lines = path.read_text(encoding="utf-8").splitlines()
+
+    removed = False
+    new_lines: list[str] = []
+
+    if target:
+        target_strip = target.strip()
+        for line in lines:
+            if not removed and line.strip() == target_strip:
+                removed = True
+                continue
+            new_lines.append(line)
+    else:
+        # Fallback: remove first non-empty line
+        for line in lines:
+            if not removed and line.strip():
+                removed = True
+                continue
+            new_lines.append(line)
+
+    if removed:
+        path.write_text("\n".join(new_lines) + ("\n" if new_lines else ""), encoding="utf-8")
+        msg = f"proxy removed from list: {target}" if target else "proxy removed from list (fallback first line)"
+        if logger:
+            logger.info(msg)
+        else:
+            print(msg)
+    else:
+        if logger:
+            logger.info("proxy not found in list; no removal performed (target=%s)", target)
+        else:
+            print(f"proxy not found in list; no removal performed (target={target})")
 
 
 def enter_sms_code_from_fivesim(
@@ -489,3 +583,9 @@ def _fail_and_move(phone_key: str | None, reason: str, *, adb: ADBClient | None,
             pass
     if uninstall:
         _maybe_uninstall_telegram(adb=adb, serial=serial, phone_key=phone_key or "", logger=logger)
+        _maybe_uninstall_sockstun(adb=adb, serial=serial, logger=logger)
+        _remove_used_proxy(phone_key, logger=logger)
+        if logger:
+            logger.info("Hard-failure cleanup completed")
+        else:
+            print("Hard-failure cleanup completed")
