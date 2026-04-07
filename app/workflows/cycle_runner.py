@@ -63,16 +63,18 @@ class CycleRunner:
             # 1) Ensure runtime exists by cloning template (only when we don't have a current runtime)
             if not runtime_name:
                 ok, runtime_name, serial, clone_reason = self._ensure_runtime(backend)
-            if not ok or not runtime_name:
-                return CycleResult(
-                    status="failed",
-                    reason=f"runtime_clone_failed:{clone_reason}",
-                    attempts=attempts,
-                    failures=failures,
-                    hard_reset_used=hard_reset_used,
-                    runtime_instance=runtime_name,
-                    serial=serial,
-                )
+                if not ok or not runtime_name:
+                    result = CycleResult(
+                        status="failed",
+                        reason=f"runtime_clone_failed:{clone_reason}",
+                        attempts=attempts,
+                        failures=failures,
+                        hard_reset_used=hard_reset_used,
+                        runtime_instance=runtime_name,
+                        serial=serial,
+                    )
+                    self._cleanup_runtimes(backend, skip_names={self.template_name})
+                    return result
             current_runtime = runtime_name
 
             # 2) Runtime readiness (ADB shell usable)
@@ -106,6 +108,7 @@ class CycleRunner:
             tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
             if tg_ok:
                 self._retire_runtime(backend, current_runtime)
+                self._cleanup_runtimes(backend, skip_names={self.template_name})
                 return CycleResult(
                     status="success",
                     reason="ok",
@@ -121,7 +124,7 @@ class CycleRunner:
 
             # Stop reasons we surface directly (no retries)
             if tg_reason in {"no_proxies", "no_number", "no_balance"}:
-                return CycleResult(
+                result = CycleResult(
                     status="failed",
                     reason=tg_reason,
                     attempts=attempts,
@@ -130,6 +133,8 @@ class CycleRunner:
                     runtime_instance=runtime_name,
                     serial=serial,
                 )
+                self._cleanup_runtimes(backend, skip_names={self.template_name})
+                return result
 
             if failures >= 3 and not hard_reset_used:
                 self.logger.info("Reached 3 failures; performing one-time hard reset (clone fresh runtime).")
@@ -139,19 +144,6 @@ class CycleRunner:
                 hard_reset_used = True
                 failures = 0
                 continue
-
-            if hard_reset_used and failures >= 1:
-                self.logger.info("Failure after hard reset; stopping.")
-                self._retire_runtime(backend, current_runtime)
-                return CycleResult(
-                    status="failed",
-                    reason=tg_reason or "post_reset_failure",
-                    attempts=attempts,
-                    failures=failures,
-                    hard_reset_used=hard_reset_used,
-                    runtime_instance=runtime_name,
-                    serial=serial,
-                )
 
             # Retry loop (keep current runtime; lower layers already cleaned apps/proxy line)
             self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
@@ -323,9 +315,19 @@ class CycleRunner:
         except Exception:
             pass
         try:
-            backend._remove_instance(instance_name, timeout=15)
+            # wait until stopped before removing
+            backend._wait_until_state(instance_name, state="stopped", timeout=20)
         except Exception:
             pass
+        try:
+            removed = backend._remove_instance(instance_name, timeout=15)
+            if not removed:
+                # second attempt with longer timeout
+                removed = backend._remove_instance(instance_name, timeout=25)
+        except Exception:
+            removed = False
+        if not removed:
+            self.logger.warning("Could not remove runtime '%s' after retirement attempts.", instance_name)
 
     def _cleanup_runtimes(self, backend, skip_names: set[str]) -> None:
         try:
@@ -341,7 +343,13 @@ class CycleRunner:
             except Exception as exc:
                 self.logger.debug("Stop stale runtime '%s' failed (continuing): %s", inst.name, exc)
             try:
-                removed = backend._remove_instance(inst.name, timeout=15)
+                backend._wait_until_state(inst.name, state="stopped", timeout=20)
+            except Exception:
+                pass
+            try:
+                removed = backend._remove_instance(inst.name, timeout=20)
+                if not removed:
+                    removed = backend._remove_instance(inst.name, timeout=30)
                 if not removed:
                     self.logger.warning("Could not remove stale runtime '%s'", inst.name)
             except Exception as exc:

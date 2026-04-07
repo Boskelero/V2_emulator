@@ -1,10 +1,3 @@
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-688905947:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-335961664:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-528379112:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-955598043:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-509704638:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-848686150:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-523447428:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-469335798:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-100678069:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:2020:251101qpwC4-static-UK-ip-646306751:5W6SknmcLM3C6Ps

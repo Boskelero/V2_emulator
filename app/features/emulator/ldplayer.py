@@ -158,15 +158,30 @@ class LDPlayerBackend(DeviceBackend):
 
         time.sleep(2.0)  # small buffer before clone
 
+        # capture existing names to detect actual new instance name
+        before_names = {inst.name for inst in self.list_instances()}
+
         # 2) Clone from template to a fresh name (inherits ADB/root/resolution).
-        fresh_name = self._generate_fresh_name(base="LDPlayer_run")
-        info["new_instance"] = fresh_name
+        requested_name = self._generate_fresh_name(base="LDPlayer_run")
+        clone_ok, clone_summary = self.clone_instance(template, requested_name)
 
-        clone_ok, clone_summary = self.clone_instance(template, fresh_name)
+        # Determine actual created name
+        after_list = list(self.list_instances())
+        after_names = {inst.name for inst in after_list}
+        new_candidates = list(after_names - before_names)
+        actual_name = requested_name
+        if new_candidates:
+            # pick the newest candidate (list_instances preserves order from list2)
+            for inst in after_list:
+                if inst.name in new_candidates:
+                    actual_name = inst.name
+                    break
 
-        if not self._wait_until_present(fresh_name, timeout=30):
+        info["new_instance"] = actual_name
+
+        if not self._wait_until_present(actual_name, timeout=30):
             info["reason"] = "clone_not_visible"
-            self.logger.error("Cloned instance '%s' not visible after copy. %s", fresh_name, clone_summary)
+            self.logger.error("Cloned instance '%s' not visible after copy. %s", actual_name, clone_summary)
             return False, info
         if not clone_ok:
             self.logger.warning("Proceeding despite clone non-zero exit because instance is visible. %s", clone_summary)
@@ -177,7 +192,7 @@ class LDPlayerBackend(DeviceBackend):
 
         time.sleep(1.5)  # allow LD to register config before launch
 
-        started = self.start(fresh_name) if wait_for_adb else self.launch_no_adb(fresh_name)
+        started = self.start(actual_name) if wait_for_adb else self.launch_no_adb(actual_name)
         if not started:
             info["reason"] = "start_failed"
             return False, info
