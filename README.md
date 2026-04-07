@@ -29,7 +29,6 @@ A minimal CLI that manages LDPlayer 9 instances, installs Postern, and provides 
 
 ## Troubleshooting
 - If ADB won’t connect: confirm the adb port via `ldconsole.exe list2` (6th column) and `adb connect 127.0.0.1:<port>`; ensure Windows Firewall allows `adb.exe` and `LDPlayer*.exe`.
-- Postern not visible: rerun option **10**; it will re-check ADB, install, and launch. You can also run `ldconsole.exe installapp --name <instance> --filename config/postern.apk`.
 - Verbose logs: see `logs/app.log` for full INFO/DEBUG traces.
 
 ## Manual ldconsole reference

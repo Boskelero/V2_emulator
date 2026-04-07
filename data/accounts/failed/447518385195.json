@@ -1,0 +1,48 @@
+{
+  "phone_number": "+447518385195",
+  "phone_key": "447518385195",
+  "provider": "fivesim",
+  "order_id": "984386103",
+  "status": "FAILED",
+  "country": "england",
+  "service": "telegram",
+  "operator": "virtual53",
+  "price": 1.5,
+  "proxy": {
+    "raw": null,
+    "host": null,
+    "port": null,
+    "username": null,
+    "password": null
+  },
+  "sms": [],
+  "telegram": {
+    "package": "org.telegram.messenger.web",
+    "app_opened": true,
+    "phone_entered": false,
+    "code_requested": true,
+    "code_received": false,
+    "logged_in": false
+  },
+  "my_telegram": {
+    "app_title": null,
+    "short_name": null,
+    "platform": "android",
+    "api_id": null,
+    "api_hash": null,
+    "configured": false
+  },
+  "pyrogram": {
+    "session_string": null,
+    "session_saved_at": null
+  },
+  "failure": {
+    "has_failed": true,
+    "step": "sms_code_input_failed",
+    "reason": "sms_code_input_failed"
+  },
+  "timestamps": {
+    "created_at": "2026-04-07T14:42:20.881292+00:00",
+    "updated_at": "2026-04-07T14:43:04.996194+00:00"
+  }
+}

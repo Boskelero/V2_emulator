@@ -354,7 +354,14 @@ def enter_sms_code_from_fivesim(
                 {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": existing_code},
             )
             return True, None
-        _fail_and_move(phone_key, "sms_code_input_failed", adb=adb, serial=serial, logger=logger)
+        _fail_and_move(
+            phone_key,
+            "sms_code_input_failed",
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            uninstall=True,
+        )
         return False, "sms_code_input_failed"
 
     end = time.time() + timeout
@@ -384,7 +391,14 @@ def enter_sms_code_from_fivesim(
                 except Exception:
                     pass
                 return True, None
-            _fail_and_move(phone_key, "sms_code_input_failed", adb=adb, serial=serial, logger=logger)
+            _fail_and_move(
+                phone_key,
+                "sms_code_input_failed",
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                uninstall=True,
+            )
             return False, "sms_code_input_failed"
 
         status_upper = (order.status or "").upper()

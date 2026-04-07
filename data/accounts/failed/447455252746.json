@@ -1,0 +1,48 @@
+{
+  "phone_number": "+447455252746",
+  "phone_key": "447455252746",
+  "provider": "fivesim",
+  "order_id": "984384681",
+  "status": "FAILED",
+  "country": "england",
+  "service": "telegram",
+  "operator": "virtual51",
+  "price": 1.1,
+  "proxy": {
+    "raw": null,
+    "host": null,
+    "port": null,
+    "username": null,
+    "password": null
+  },
+  "sms": [],
+  "telegram": {
+    "package": "org.telegram.messenger.web",
+    "app_opened": true,
+    "phone_entered": false,
+    "code_requested": false,
+    "code_received": false,
+    "logged_in": false
+  },
+  "my_telegram": {
+    "app_title": null,
+    "short_name": null,
+    "platform": "android",
+    "api_id": null,
+    "api_hash": null,
+    "configured": false
+  },
+  "pyrogram": {
+    "session_string": null,
+    "session_saved_at": null
+  },
+  "failure": {
+    "has_failed": true,
+    "step": "email_prompt",
+    "reason": "email_prompt"
+  },
+  "timestamps": {
+    "created_at": "2026-04-07T14:39:15.831941+00:00",
+    "updated_at": "2026-04-07T14:39:45.097554+00:00"
+  }
+}

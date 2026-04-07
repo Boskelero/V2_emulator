@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
 from typing import Callable, Dict
 
@@ -11,7 +10,6 @@ from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
 from app.core.env import upsert_env
-from app.features.postern.config import run_poster_workflow
 from app.features.sockstun import (
     ensure_sockstun_installed,
     is_sockstun_installed,
@@ -58,6 +56,8 @@ class MainMenu:
         self.logger = logger
         self.config = config
         self.sockstun_cfg = load_sockstun_config()
+        self.sockstun_ready = False
+        self.sockstun_ip = None
 
         self.cycle_runner = CycleRunner(job_service, device_manager, proxy_manager, logger)
         self.diagnostics = Diagnostics(device_manager, logger)
@@ -69,14 +69,15 @@ class MainMenu:
             "4": self.emulator_manager_menu,
             "5": self.settings_menu,
             "6": self.run_diagnostics,
-            "7": self.exit_app,
-            "8": self.test_ldplayer,
-            "9": self.start_postern,
-            "10": self.install_sockstun,
-            "11": self.install_telegram,
-            "12": self.activate_fivesim,
-            "13": self.config_my_telegram,
-            "14": self.create_telegram_session,
+            "7": self.test_ldplayer,
+            "8": self.install_sockstun,
+            "9": self.install_telegram,
+            "10": self.setup_proxy_and_telegram,
+            "11": self.activate_fivesim,
+            "12": self.config_my_telegram,
+            "13": self.create_telegram_session,
+            "0": self.exit_app,
+            "q": self.exit_app,
         }
         self.running = True
 
@@ -161,12 +162,12 @@ class MainMenu:
         name = input(f"Instance to test [{default or 'enter name'}]: ").strip() or default
         if not name:
             print("No instance specified.")
-            return
+            return False
         print("Launching instance (adb-skip mode)...")
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
             print("LDPlayer backend unavailable.")
-            return
+            return False
         running = backend.launch_no_adb(name, timeout=45)
         if not running:
             print("ERROR: Launch failed. Enable ADB local connection in LDPlayer.")
@@ -206,73 +207,31 @@ class MainMenu:
 
         if running and serial:
             print(f"SUCCESS: Instance running; ADB connected: {serial}")
+            return True
         elif running:
             print("WARNING: Instance running; ADB not reachable.")
+            return False
         else:
             print("ERROR: Instance not running.")
+            return False
 
-    def start_postern(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
+    def setup_proxy_and_telegram(self):
+        ok = self.install_sockstun()
+        if ok is False:
+            print("Telegram skipped because proxy setup failed.")
             return
-
-        # Prefer default instance; do not auto-launch here.
-        instance_name = self.config.ldplayer.default_instance
-        if not instance_name:
-            print("ERROR: No LDPlayer instance configured.")
-            return
-
-        # Get any reachable device (uses last_started_serial if present)
-        serial = self._get_any_serial(backend)
-        if not serial:
-            print("ERROR: No ADB device available for Postern setup.")
-            return
-
-        print("Postern setup is starting.")
-        pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
-        apk_path = Path(os.getenv("POSTERN_APK", "config/postern.apk"))
-        if not apk_path.exists():
-            print(f"ERROR: Postern APK missing at {apk_path}")
-            return
-
-        # Quick check/install via adb only (no ldconsole fallbacks here)
-        out = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
-        if not out or "package:" not in out:
-            print("Postern not found; installing via adb...")
-            result = subprocess.run(
-                [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
-                capture_output=True,
-                text=True,
-            )
-            if result.returncode != 0:
-                msg = result.stderr.strip() or result.stdout.strip() or f"rc={result.returncode}"
-                print(f"ERROR: Postern install failed: {msg}")
-                return
-            print("Postern installed.")
-        else:
-            print("Postern already installed.")
-
-        # Verify after install
-        verify = backend.adb.shell(f"pm path {pkg}", device=serial).strip()
-        if not verify or "package:" not in verify:
-            print("ERROR: Postern verification failed after install.")
-            return
-        # Launch + post-install workflow
-        self._launch_postern(instance_name, backend)
-        run_poster_workflow(serial=serial, adb=backend.adb, logger=self.logger.getChild("postern"))
-        print("SUCCESS: Postern ready.")
+        self.install_telegram()
 
     def install_sockstun(self):
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
             print("LDPlayer backend unavailable.")
-            return
+            return False
 
         instance_name = self.config.ldplayer.default_instance
         if not instance_name:
             print("ERROR: No LDPlayer instance configured.")
-            return
+            return False
 
         serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
 
@@ -294,7 +253,7 @@ class MainMenu:
         )
         if not ok:
             print("ERROR: Sockstun install failed.")
-            return
+            return False
 
         # refresh serial after potential install / device change
         serial = getattr(backend, "last_started_serial", None) or self._ensure_ldplayer_serial(backend, instance_name)
@@ -308,7 +267,7 @@ class MainMenu:
                 )
             except Exception as exc:
                 print(f"ERROR: Failed to set Sockstun proxy: {exc}")
-                return
+                return False
             if ok_proxy:
                 proxy_label = proxy_line or "unknown proxy"
                 if already_installed:
@@ -317,58 +276,41 @@ class MainMenu:
                     print(f"SUCCESS: Sockstun installed and opened; proxy set to {proxy_label}.")
                 ip = verify_ip(adb=backend.adb, serial=serial)
                 if not ip:
-                    print("WARNING: IP check failed on device (no host fallback).")
+                    self.sockstun_ready = False
+                    print("WARNING: IP check failed on device (no host fallback). Proxy readiness not confirmed.")
                 else:
+                    self.sockstun_ready = True
+                    self.sockstun_ip = ip
                     print(f"Sockstun device IP: {ip}")
             else:
+                self.sockstun_ready = False
                 print("WARNING: Sockstun opened but proxy could not be set.")
         else:
+            self.sockstun_ready = False
             print("WARNING: Sockstun installed, but no ADB serial to set/verify proxy.")
+            return False
+
+        return True
 
     def install_telegram(self):
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
             print("LDPlayer backend unavailable.")
-            return
+            return False
 
         instance_name = self.config.ldplayer.default_instance
         if not instance_name:
             print("ERROR: No LDPlayer instance configured.")
-            return
+            return False
 
         tg_logger = self.logger.getChild("telegram")
         tg_cfg = load_telegram_config()
 
-        # Quick installed check first; if already installed we allow launch even if IP not whitelisted.
-        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+        serial = self._require_proxy_ready(backend, instance_name, tg_cfg, tg_logger)
+        if not serial:
+            return False
+
         already_installed = is_telegram_installed(backend=backend, serial=serial, config=tg_cfg, logger=tg_logger)
-
-        if not already_installed:
-            print("Checking proxy IP...")
-            allowed, device_ip, host_ip, reason = check_proxy_ip_allowed(
-                tg_cfg, tg_logger, adb=backend.adb, serial=serial
-            )
-            if not allowed:
-                print("Blocked: proxy is not active.")
-                if reason == "blocked-ip-match-host":
-                    print("Device IP matches host IP.")
-                elif reason == "blocked-device-ip-missing":
-                    print("Device IP missing.")
-                elif reason == "blocked-host-ip-missing":
-                    print("Host IP missing.")
-                else:
-                    print("Proxy check failed.")
-                print("Telegram install/open aborted.")
-                tg_logger.error(
-                    "Telegram blocked by proxy gate: device_ip=%s host_ip=%s reason=%s",
-                    device_ip,
-                    host_ip,
-                    reason,
-                )
-                return
-            if device_ip:
-                print(f"Device IP: {device_ip}")
-
         ok = ensure_telegram_installed(
             backend=backend,
             instance_name=instance_name,
@@ -380,7 +322,7 @@ class MainMenu:
         )
         if not ok:
             print("ERROR: Telegram install failed.")
-            return
+            return False
 
         # refresh serial after launch attempts
         serial = getattr(backend, "last_started_serial", None) or self._get_any_serial(backend)
@@ -389,6 +331,7 @@ class MainMenu:
             print("Telegram ready: SMS code screen detected.")
         else:
             print(f"Telegram failed: {err or 'unknown error'}.")
+        return success
 
     def activate_fivesim(self):
         cfg = load_fivesim_config()
@@ -607,31 +550,14 @@ class MainMenu:
         print("4) Emulator manager")
         print("5) Settings")
         print("6) Diagnostics")
-        print("7) Exit")
-        print("8) Test LDPlayer (launch + ADB check)")
-        print("9) Start Postern")
-        print("10) Install Sockstun")
-        print("11) Telegram (install/open)")
-        print("12) Activate 5sim")
-        print("13) Config my.telegram")
-        print("14) Create Telegram session")
-
-    def _launch_postern(self, instance_name: str, backend):
-        pkg = os.getenv("POSTERN_PACKAGE", "com.tunnelworkshop.postern")
-        serial = self._get_any_serial(backend)
-        if serial:
-            print("Launch Postern via adb monkey...")
-            try:
-                out = backend.adb.shell(
-                    f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
-                ).strip()
-                return
-            except Exception as exc:
-                print(f"ERROR: ADB launch failed: {exc}")
-
-        print("Launch Postern via ldconsole runapp...")
-        ok, msg = backend.run_app_via_console(instance_name, pkg)
-        print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
+        print("7) Test LDPlayer (launch + ADB check)")
+        print("8) Setup proxy (Sockstun + verify IP)")
+        print("9) Telegram (install/open) [requires proxy ready]")
+        print("10) Setup proxy then Telegram")
+        print("11) Activate 5sim")
+        print("12) Config my.telegram")
+        print("13) Create Telegram session")
+        print("0/q) Exit")
 
     def _launch_sockstun(self, instance_name: str, backend, config):
         pkg = config.package
@@ -650,6 +576,45 @@ class MainMenu:
         print("Launch Sockstun via ldconsole runapp...")
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
+
+    def _require_proxy_ready(self, backend, instance_name: str, tg_cfg, tg_logger):
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+        if not serial:
+            print("ERROR: No ADB device available. Launch LDPlayer and rerun option 10.")
+            return None
+
+        if not is_sockstun_installed(backend=backend, serial=serial, config=self.sockstun_cfg, logger=tg_logger):
+            print("Proxy not ready: Sockstun not installed. Run option 10 first.")
+            self.sockstun_ready = False
+            return None
+
+        allowed, device_ip, host_ip, reason = check_proxy_ip_allowed(
+            tg_cfg, tg_logger, adb=backend.adb, serial=serial
+        )
+        if not allowed:
+            print("Blocked: proxy/IP gate not satisfied. Run option 10 to reapply proxy.")
+            if reason == "blocked-ip-match-host":
+                print("Device IP matches host IP (proxy inactive).")
+            elif reason == "blocked-device-ip-missing":
+                print("Device IP missing.")
+            elif reason == "blocked-host-ip-missing":
+                print("Host IP missing.")
+            else:
+                print("Proxy check failed.")
+            tg_logger.error(
+                "Telegram blocked by proxy gate: device_ip=%s host_ip=%s reason=%s",
+                device_ip,
+                host_ip,
+                reason,
+            )
+            self.sockstun_ready = False
+            return None
+
+        self.sockstun_ready = True
+        self.sockstun_ip = device_ip
+        if device_ip:
+            print(f"Proxy ready. Device IP: {device_ip}")
+        return serial
 
     def _ensure_ldplayer_serial(self, backend, instance_name: str):
         """
