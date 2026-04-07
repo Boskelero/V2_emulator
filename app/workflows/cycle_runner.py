@@ -91,9 +91,30 @@ class CycleRunner:
                 )
 
             # 3) Proxy setup
-            proxy_ok, proxy_reason = self._setup_proxy(backend, runtime_name, serial)
+            proxy_ok, proxy_reason, proxy_line = self._setup_proxy(backend, runtime_name, serial)
             if not proxy_ok:
                 stop_reason = proxy_reason or "proxy_failed"
+                # Treat ip_verify_failed and proxy_consumed as recoverable; no_proxies is terminal.
+                if stop_reason == "no_proxies":
+                    print("No proxies left in proxy-list.txt. Please add more proxies.")
+                    return CycleResult(
+                        status="failed",
+                        reason=stop_reason,
+                        attempts=attempts,
+                        failures=failures,
+                        hard_reset_used=hard_reset_used,
+                        runtime_instance=runtime_name,
+                        serial=serial,
+                    )
+
+                if stop_reason in {"ip_verify_failed", "proxy_consumed", "proxy_failed"}:
+                    self.logger.warning("Proxy setup failed (%s); uninstalling Sockstun and retrying...", stop_reason)
+                    self._uninstall_sockstun(backend, serial)
+                    failures += 1
+                    self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
+                    continue
+
+                # Fallback: treat other proxy errors as terminal
                 return CycleResult(
                     status="failed",
                     reason=stop_reason,
@@ -107,8 +128,6 @@ class CycleRunner:
             # 4) Telegram flow
             tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
             if tg_ok:
-                self._retire_runtime(backend, current_runtime)
-                self._cleanup_runtimes(backend, skip_names={self.template_name})
                 return CycleResult(
                     status="success",
                     reason="ok",
@@ -164,8 +183,9 @@ class CycleRunner:
             return False, runtime, serial, reason
         return True, runtime, serial, None
 
-    def _setup_proxy(self, backend, instance_name: str, serial: Optional[str]) -> Tuple[bool, Optional[str]]:
+    def _setup_proxy(self, backend, instance_name: str, serial: Optional[str]) -> Tuple[bool, Optional[str], Optional[str]]:
         sockstun_cfg = load_sockstun_config()
+        proxy_list_path = sockstun_cfg.proxy_list_path
         serial = serial or getattr(backend, "last_started_serial", None)
         if not serial:
             # try to grab any device
@@ -175,7 +195,7 @@ class CycleRunner:
             except Exception:
                 serial = None
         if not serial:
-            return False, "no_adb_serial"
+            return False, "no_adb_serial", None
 
         # Install/open sockstun and set proxy
         ok = ensure_sockstun_installed(
@@ -186,41 +206,76 @@ class CycleRunner:
             logger=self.logger.getChild("sockstun"),
         )
         if not ok:
-            return False, "sockstun_install_failed"
+            return False, "sockstun_install_failed", None
 
         self._launch_sockstun(instance_name, backend, sockstun_cfg, serial)
         time.sleep(3.0)  # allow UI to settle before tapping proxy fields
 
         sock_logger = self.logger.getChild("sockstun")
 
+        proxy_line_used: Optional[str] = None
+
+        # Load first proxy line
+        def _first_proxy() -> Optional[str]:
+            if not proxy_list_path.exists():
+                return None
+            for line in proxy_list_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    return line.strip()
+            return None
+
+        proxy_line_used = _first_proxy()
+        if not proxy_line_used:
+            return False, "no_proxies", None
+
         for attempt in (1, 2):
             try:
                 proxy_ok, proxy_line = set_sockstun_proxy(
                     serial=serial, adb=backend.adb, config=sockstun_cfg, logger=sock_logger
                 )
+                if proxy_line:
+                    proxy_line_used = proxy_line
             except Exception as exc:
                 sock_logger.error("Proxy set failed (attempt %s): %s", attempt, exc)
                 proxy_ok = False
             if proxy_ok:
-                break
+                return True, None, proxy_line_used
             if attempt == 1:
                 sock_logger.info("Retrying proxy set after relaunch...")
                 self._launch_sockstun(instance_name, backend, sockstun_cfg, serial)
                 time.sleep(3.0)
 
-        if not proxy_ok:
-            return False, "no_proxies"
+        # both attempts failed -> consume this proxy and uninstall Sockstun
+        if proxy_line_used:
+            self._remove_proxy_line(proxy_list_path, proxy_line_used)
+            print(f"Proxy failed twice and was removed from list: {proxy_line_used}")
 
         ip = verify_ip(adb=backend.adb, serial=serial, print_result=False)
         if not ip:
-            return False, "ip_verify_failed"
+            return False, "ip_verify_failed", proxy_line_used
 
         allowed, device_ip, host_ip, reason = check_proxy_ip_allowed(
             load_telegram_config(), self.logger.getChild("telegram"), adb=backend.adb, serial=serial
         )
         if not allowed:
-            return False, "proxy_blocked"
-        return True, None
+            return False, "proxy_blocked", proxy_line_used
+        return True, None, proxy_line_used
+
+    def _remove_proxy_line(self, path, proxy_line: str) -> None:
+        try:
+            if not path.exists():
+                return
+            lines = path.read_text(encoding="utf-8").splitlines()
+            new_lines = []
+            removed = False
+            for line in lines:
+                if not removed and line.strip() == proxy_line.strip():
+                    removed = True
+                    continue
+                new_lines.append(line)
+            path.write_text("\n".join(new_lines) + ("\n" if new_lines else ""), encoding="utf-8")
+        except Exception:
+            pass
 
     def _wait_for_runtime_ready(self, backend, serial: Optional[str], timeout: int = 90, interval: int = 3) -> Tuple[bool, str, Optional[str]]:
         """
@@ -354,6 +409,22 @@ class CycleRunner:
                     self.logger.warning("Could not remove stale runtime '%s'", inst.name)
             except Exception as exc:
                 self.logger.debug("Remove stale runtime '%s' failed: %s", inst.name, exc)
+
+    def _uninstall_sockstun(self, backend, serial: Optional[str]) -> None:
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            return
+        try:
+            cfg = load_sockstun_config()
+            pkg = cfg.package or "hev.sockstun"
+            backend.adb.shell(f"pm uninstall {pkg}", device=serial)
+        except Exception:
+            pass
 
     def _launch_sockstun(self, instance_name: str, backend, config, serial: Optional[str]) -> None:
         pkg = config.package

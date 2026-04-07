@@ -24,7 +24,7 @@ def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None,
     cfg = config or load_sockstun_config()
     proxy_line = _load_first_proxy(cfg.proxy_list_path)
     if not proxy_line:
-        print(f"ERROR: No proxy found in {PROXY_LIST_PATH}")
+        print(f"ERROR: No proxy found in {cfg.proxy_list_path}")
         return False, None
     parts = proxy_line.split(":")
     host = parts[0] if len(parts) > 0 else ""
@@ -37,7 +37,7 @@ def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None,
 
     # SocksTun Connection Request / click ok
     tap_conn = adb.shell("input tap 877 1338", device=serial)
-    time.sleep(1.5)
+    time.sleep(2.5)
 
 
     # Set socks address

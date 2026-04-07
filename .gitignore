@@ -36,9 +36,12 @@ htmlcov/
 # Data outputs (keep config/data structure but ignore generated files)
 data/exports/*
 data/sessions/*
+data/accounts/
+data/runtime/
 
 # Local assets
 config/postern.apk
+app/features/proxy/proxy-list.txt
 
 # OS
 .DS_Store

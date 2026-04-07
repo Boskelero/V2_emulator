@@ -114,7 +114,40 @@ class MainMenu:
         self._print_cycle_result(result)
 
     def proxy_manager_menu(self):
-        print("Proxy manager is not implemented yet. TODO: import/list/assign proxies.")
+        proxy_path = self.proxy_manager.proxy_list_path
+        while True:
+            print("\n=== Proxy Manager ===")
+            print(f"File: {proxy_path}")
+            print("1) Show total proxies")
+            print("2) Add proxies (host:port or host:port:user:pass), blank line to finish")
+            print("3) Show first 5 proxies")
+            print("q) Back")
+            choice = input("Select: ").strip().lower()
+            if choice == "1":
+                total = self.proxy_manager.file_count()
+                print(f"Total proxies: {total}")
+            elif choice == "2":
+                print("Paste proxies, one per line. Blank line to finish:")
+                lines: list[str] = []
+                while True:
+                    line = input().strip()
+                    if not line:
+                        break
+                    lines.append(line)
+                added = self.proxy_manager.file_add_proxies(lines)
+                print(f"Added {added} new proxies.")
+            elif choice == "3":
+                first = self.proxy_manager.file_first_lines(5)
+                if not first:
+                    print("No proxies found.")
+                else:
+                    print("First proxies:")
+                    for ln in first:
+                        print(f"- {ln}")
+            elif choice in {"q", "quit", "back"}:
+                return
+            else:
+                print("Invalid selection.")
 
     def setup_ldplayer_template(self):
         backend = self.device_manager.backends.get("ldplayer")
