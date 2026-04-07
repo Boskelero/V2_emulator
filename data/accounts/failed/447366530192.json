@@ -1,13 +1,13 @@
 {
-  "phone_number": "+447754962859",
-  "phone_key": "447754962859",
+  "phone_number": "+447366530192",
+  "phone_key": "447366530192",
   "provider": "fivesim",
-  "order_id": "984380494",
+  "order_id": "984469473",
   "status": "FAILED",
   "country": "england",
   "service": "telegram",
-  "operator": "virtual53",
-  "price": 1.5,
+  "operator": "virtual51",
+  "price": 1.1,
   "proxy": {
     "raw": null,
     "host": null,
@@ -38,11 +38,11 @@
   },
   "failure": {
     "has_failed": true,
-    "step": "banned_number",
-    "reason": "banned_number"
+    "step": "email_prompt",
+    "reason": "email_prompt"
   },
   "timestamps": {
-    "created_at": "2026-04-07T14:30:11.304533+00:00",
-    "updated_at": "2026-04-07T14:30:33.155821+00:00"
+    "created_at": "2026-04-07T18:11:17.221893+00:00",
+    "updated_at": "2026-04-07T18:11:46.668778+00:00"
   }
 }

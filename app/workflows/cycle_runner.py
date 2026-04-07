@@ -1,13 +1,364 @@
-class CycleRunner:
-    """Coordinates a single automation cycle."""
+from __future__ import annotations
 
-    def __init__(self, job_service, device_manager, proxy_manager, logger):
+import time
+import subprocess
+from dataclasses import dataclass
+from typing import Optional, Dict, Any, Tuple
+
+from app.features.telegram import (
+    ensure_telegram_installed,
+    load_telegram_config,
+)
+from app.features.telegram.flow.controller import start_controller
+from app.features.sockstun import ensure_sockstun_installed, load_sockstun_config
+from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
+from app.features.sockstun.verify_ip import verify_ip
+from app.features.telegram import check_proxy_ip_allowed
+from app.adb.client import ADBClient
+
+
+@dataclass
+class CycleResult:
+    status: str
+    reason: str
+    attempts: int
+    failures: int
+    hard_reset_used: bool
+    runtime_instance: Optional[str] = None
+    serial: Optional[str] = None
+    extra: Dict[str, Any] = None
+
+
+class CycleRunner:
+    """Coordinates the full Telegram onboarding workflow with retries and one hard reset."""
+
+    def __init__(self, job_service, device_manager, proxy_manager, logger, template_name: str):
         self.job_service = job_service
         self.device_manager = device_manager
         self.proxy_manager = proxy_manager
         self.logger = logger
+        self.template_name = template_name or "LDPlayer_template"
 
-    def run_once(self):
-        # TODO: implement full cycle orchestration
-        self.logger.info("Cycle run requested (not implemented yet)")
-        return "not implemented"
+    # Public --------------------------------------------------------------
+    def run_once(self) -> CycleResult:
+        return self.run_workflow()
+
+    def run_workflow(self) -> CycleResult:
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            return CycleResult(status="failed", reason="no_ldplayer_backend", attempts=0, failures=0, hard_reset_used=False)
+
+        # Keep only template + at most one runtime: remove stale non-template instances before starting.
+        self._cleanup_runtimes(backend, skip_names={self.template_name})
+
+        attempts = 0
+        failures = 0
+        hard_reset_used = False
+        runtime_name = None
+        serial = None
+
+        while True:
+            attempts += 1
+
+            # 1) Ensure runtime exists by cloning template (only when we don't have a current runtime)
+            if not runtime_name:
+                ok, runtime_name, serial, clone_reason = self._ensure_runtime(backend)
+            if not ok or not runtime_name:
+                return CycleResult(
+                    status="failed",
+                    reason=f"runtime_clone_failed:{clone_reason}",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+            current_runtime = runtime_name
+
+            # 2) Runtime readiness (ADB shell usable)
+            ready, ready_reason, serial = self._wait_for_runtime_ready(backend, serial)
+            if not ready:
+                return CycleResult(
+                    status="failed",
+                    reason=f"runtime_not_ready:{ready_reason}",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+
+            # 3) Proxy setup
+            proxy_ok, proxy_reason = self._setup_proxy(backend, runtime_name, serial)
+            if not proxy_ok:
+                stop_reason = proxy_reason or "proxy_failed"
+                return CycleResult(
+                    status="failed",
+                    reason=stop_reason,
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+
+            # 4) Telegram flow
+            tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
+            if tg_ok:
+                self._retire_runtime(backend, current_runtime)
+                return CycleResult(
+                    status="success",
+                    reason="ok",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+
+            failures += 1
+            self.logger.info("Telegram flow failed (reason=%s). failure_count=%s", tg_reason, failures)
+
+            # Stop reasons we surface directly (no retries)
+            if tg_reason in {"no_proxies", "no_number", "no_balance"}:
+                return CycleResult(
+                    status="failed",
+                    reason=tg_reason,
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+
+            if failures >= 3 and not hard_reset_used:
+                self.logger.info("Reached 3 failures; performing one-time hard reset (clone fresh runtime).")
+                self._retire_runtime(backend, current_runtime)
+                runtime_name = None
+                serial = None
+                hard_reset_used = True
+                failures = 0
+                continue
+
+            if hard_reset_used and failures >= 1:
+                self.logger.info("Failure after hard reset; stopping.")
+                self._retire_runtime(backend, current_runtime)
+                return CycleResult(
+                    status="failed",
+                    reason=tg_reason or "post_reset_failure",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                )
+
+            # Retry loop (keep current runtime; lower layers already cleaned apps/proxy line)
+            self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
+
+    # Internal helpers ----------------------------------------------------
+    def _ensure_runtime(self, backend) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+        ok, info = backend.hard_reset_instance(
+            name=None,
+            template_name=self.template_name,
+            wait_for_adb=True,
+            stop_timeout=10,
+            remove_old=False,
+        )
+        runtime = info.get("new_instance") if isinstance(info, dict) else None
+        serial = info.get("serial") if isinstance(info, dict) else None
+        reason = info.get("reason") if isinstance(info, dict) else "unknown"
+        if not ok or not runtime:
+            return False, runtime, serial, reason
+        return True, runtime, serial, None
+
+    def _setup_proxy(self, backend, instance_name: str, serial: Optional[str]) -> Tuple[bool, Optional[str]]:
+        sockstun_cfg = load_sockstun_config()
+        serial = serial or getattr(backend, "last_started_serial", None)
+        if not serial:
+            # try to grab any device
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            return False, "no_adb_serial"
+
+        # Install/open sockstun and set proxy
+        ok = ensure_sockstun_installed(
+            backend=backend,
+            instance_name=instance_name,
+            config=sockstun_cfg,
+            serial=serial,
+            logger=self.logger.getChild("sockstun"),
+        )
+        if not ok:
+            return False, "sockstun_install_failed"
+
+        self._launch_sockstun(instance_name, backend, sockstun_cfg, serial)
+        time.sleep(3.0)  # allow UI to settle before tapping proxy fields
+
+        sock_logger = self.logger.getChild("sockstun")
+
+        for attempt in (1, 2):
+            try:
+                proxy_ok, proxy_line = set_sockstun_proxy(
+                    serial=serial, adb=backend.adb, config=sockstun_cfg, logger=sock_logger
+                )
+            except Exception as exc:
+                sock_logger.error("Proxy set failed (attempt %s): %s", attempt, exc)
+                proxy_ok = False
+            if proxy_ok:
+                break
+            if attempt == 1:
+                sock_logger.info("Retrying proxy set after relaunch...")
+                self._launch_sockstun(instance_name, backend, sockstun_cfg, serial)
+                time.sleep(3.0)
+
+        if not proxy_ok:
+            return False, "no_proxies"
+
+        ip = verify_ip(adb=backend.adb, serial=serial, print_result=False)
+        if not ip:
+            return False, "ip_verify_failed"
+
+        allowed, device_ip, host_ip, reason = check_proxy_ip_allowed(
+            load_telegram_config(), self.logger.getChild("telegram"), adb=backend.adb, serial=serial
+        )
+        if not allowed:
+            return False, "proxy_blocked"
+        return True, None
+
+    def _wait_for_runtime_ready(self, backend, serial: Optional[str], timeout: int = 90, interval: int = 3) -> Tuple[bool, str, Optional[str]]:
+        """
+        Ensure ADB is fully usable: get-state == device, boot_completed == 1, shell echo works.
+        Returns (ok, reason, serial).
+        """
+        adb_path = str(getattr(backend, "adb").adb_path)
+        serial = serial or getattr(backend, "last_started_serial", None)
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            return False, "no_serial", None
+
+        def _run(args, t=8):
+            try:
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=t)
+                return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+            except subprocess.TimeoutExpired:
+                return None, "", "timeout"
+            except Exception as exc:
+                return None, "", str(exc)
+
+        end = time.time() + timeout
+        while time.time() < end:
+            rc, out, err = _run([adb_path, "-s", serial, "get-state"])
+            if rc == 0 and out == "device":
+                rc2, out2, err2 = _run([adb_path, "-s", serial, "shell", "getprop", "sys.boot_completed"])
+                if rc2 == 0 and out2.strip() in {"1", "true"}:
+                    rc3, out3, err3 = _run([adb_path, "-s", serial, "shell", "echo", "ok"], t=6)
+                    if rc3 == 0 and (out3.strip() == "ok"):
+                        self.logger.info(
+                            "Runtime ready: serial=%s state=%s boot_completed=%s shell_echo=%s",
+                            serial,
+                            out,
+                            out2.strip(),
+                            out3.strip(),
+                        )
+                        return True, "ready", serial
+            time.sleep(interval)
+
+        self.logger.warning("Runtime not ready after wait. last_state=%s last_boot=%s", out if 'out' in locals() else "", out2 if 'out2' in locals() else "")
+        return False, "adb_not_ready", serial
+
+    def _run_telegram_flow(self, backend, instance_name: str, serial: Optional[str]) -> Tuple[bool, Optional[str]]:
+        tg_cfg = load_telegram_config()
+        serial = serial or getattr(backend, "last_started_serial", None)
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            return False, "no_adb_serial"
+
+        tg_logger = self.logger.getChild("telegram")
+        ok_install = ensure_telegram_installed(
+            backend=backend,
+            instance_name=instance_name,
+            config=tg_cfg,
+            serial=serial,
+            logger=tg_logger,
+            launch_after=True,
+            force_reinstall=True,
+        )
+        if not ok_install:
+            return False, "telegram_install_failed"
+
+        success, err = start_controller(adb=backend.adb, serial=serial, logger=tg_logger)
+        if success:
+            return True, None
+
+        # Map common stop reasons
+        if err and "5sim error" in err:
+            text = err.lower()
+            if "no numbers" in text or "no free phones" in text:
+                return False, "no_number"
+            if "balance" in text or "insufficient" in text:
+                return False, "no_balance"
+
+        return False, err or "telegram_failed"
+
+    def _retire_runtime(self, backend, instance_name: Optional[str]) -> None:
+        if not instance_name:
+            return
+        try:
+            backend.stop(instance_name)
+        except Exception:
+            pass
+        try:
+            backend._remove_instance(instance_name, timeout=15)
+        except Exception:
+            pass
+
+    def _cleanup_runtimes(self, backend, skip_names: set[str]) -> None:
+        try:
+            instances = backend.list_instances()
+        except Exception:
+            return
+        for inst in instances:
+            if inst.name in skip_names:
+                continue
+            self.logger.info("Cleaning up stale runtime '%s'...", inst.name)
+            try:
+                backend.stop(inst.name)
+            except Exception as exc:
+                self.logger.debug("Stop stale runtime '%s' failed (continuing): %s", inst.name, exc)
+            try:
+                removed = backend._remove_instance(inst.name, timeout=15)
+                if not removed:
+                    self.logger.warning("Could not remove stale runtime '%s'", inst.name)
+            except Exception as exc:
+                self.logger.debug("Remove stale runtime '%s' failed: %s", inst.name, exc)
+
+    def _launch_sockstun(self, instance_name: str, backend, config, serial: Optional[str]) -> None:
+        pkg = config.package
+        serial = serial or getattr(backend, "last_started_serial", None)
+
+        if serial:
+            try:
+                backend.adb.shell(
+                    f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
+                )
+                return
+            except Exception as exc:
+                self.logger.warning("Sockstun ADB launch failed: %s", exc)
+
+        ok, msg = backend.run_app_via_console(instance_name, pkg)
+        self.logger.info("Sockstun ldconsole runapp: ok=%s msg=%s", ok, msg)

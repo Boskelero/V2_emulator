@@ -104,6 +104,99 @@ class LDPlayerBackend(DeviceBackend):
         self.logger.info("LDPlayer '%s' stop command issued.")
         return True
 
+    # Reset / recreate ---------------------------------------------------
+    def hard_reset_instance(
+        self,
+        name: str | None = None,
+        *,
+        resolution: tuple[int, int, int] | None = None,
+        wait_for_adb: bool = True,
+        stop_timeout: int = 60,
+        template_name: str | None = None,
+        remove_old: bool = False,
+    ) -> tuple[bool, dict]:
+        """
+        Create a fresh LDPlayer instance by cloning from a template and start it.
+
+        Returns (ok, info). info contains:
+          - old_instance: requested/original name
+          - new_instance: freshly created instance name (on success)
+          - serial: adb serial of the new instance (on success)
+          - reason: short failure code (on failure)
+          - template: template name used
+        """
+
+        target = name  # Explicit only; no default fallback to avoid touching template/default unintentionally.
+
+        template = template_name or "LDPlayer_template"
+        info = {"old_instance": target, "new_instance": None, "serial": None, "reason": None, "template": template}
+        display_target = target if target else "(new-runtime)"
+        self.logger.info("Hard reset requested for '%s' using template '%s' (clone strategy)", display_target, template)
+
+        if target and target.lower() == template.lower():
+            info["reason"] = "target_is_template"
+            self.logger.error("Refusing to reset the template instance itself.")
+            return False, info
+
+        # Ensure template exists
+        if not self._wait_until_present(template, timeout=5):
+            info["reason"] = "template_missing"
+            self.logger.error("Template instance '%s' not found.", template)
+            return False, info
+
+        # 1) Stop the existing runtime instance only if explicitly provided.
+        if target:
+            try:
+                self.stop(target)
+            except Exception as exc:
+                self.logger.warning("Stop during hard reset failed (continuing): %s", exc)
+
+            if not self._wait_until_state(target, state="stopped", timeout=stop_timeout):
+                info["reason"] = "stop_timeout"
+                self.logger.error("Instance '%s' did not report stopped after %ss", target, stop_timeout)
+                return False, info
+
+        time.sleep(2.0)  # small buffer before clone
+
+        # 2) Clone from template to a fresh name (inherits ADB/root/resolution).
+        fresh_name = self._generate_fresh_name(base="LDPlayer_run")
+        info["new_instance"] = fresh_name
+
+        clone_ok, clone_summary = self.clone_instance(template, fresh_name)
+
+        if not self._wait_until_present(fresh_name, timeout=30):
+            info["reason"] = "clone_not_visible"
+            self.logger.error("Cloned instance '%s' not visible after copy. %s", fresh_name, clone_summary)
+            return False, info
+        if not clone_ok:
+            self.logger.warning("Proceeding despite clone non-zero exit because instance is visible. %s", clone_summary)
+
+        # optional override resolution AFTER clone if provided
+        if resolution:
+            self.set_resolution(fresh_name, resolution)
+
+        time.sleep(1.5)  # allow LD to register config before launch
+
+        started = self.start(fresh_name) if wait_for_adb else self.launch_no_adb(fresh_name)
+        if not started:
+            info["reason"] = "start_failed"
+            return False, info
+
+        # Optional cleanup of old runtime after new one is up
+        if target and remove_old:
+            try:
+                self.stop(target)
+            except Exception as exc:
+                self.logger.warning("Post-clone stop of old instance '%s' failed: %s", target, exc)
+            removed = self._remove_instance(target, timeout=20)
+            if removed:
+                self.logger.info("Old runtime instance '%s' removed after clone.", target)
+            else:
+                self.logger.warning("Old runtime instance '%s' could not be removed after clone.", target)
+
+        info["serial"] = self.last_started_serial
+        return True, info
+
     # Instance management ------------------------------------------------
     def create_instance(self, name: str, resolution: tuple[int, int, int] | None = None) -> bool:
         """Create a new LDPlayer instance via ldconsole add, then optionally set resolution."""
@@ -111,10 +204,11 @@ class LDPlayerBackend(DeviceBackend):
             raise ValueError("Instance name cannot be empty.")
         self.logger.info("Creating LDPlayer instance '%s'...", name)
         result = self._run_console(["add", "--name", name])
+        summary = self._summarize_result(result)
         if result.returncode != 0:
-            self.logger.error("Failed to create instance %s: %s", name, result.stderr.strip())
+            self.logger.error("Failed to create instance %s: %s", name, summary)
             return False
-        self.logger.info("Instance '%s' created.")
+        self.logger.info("Instance '%s' created. %s", name, summary)
         # Try to pre-enable adb/root in the new instance config to avoid manual toggles.
         self._force_enable_adb_in_config(name)
         if resolution:
@@ -161,11 +255,96 @@ class LDPlayerBackend(DeviceBackend):
         self.logger.info("runapp succeeded for %s (%s): %s", target, package, msg)
         return True, msg
 
+    # Internal instance maintenance --------------------------------------
+    def clone_instance(self, template: str, new_name: str) -> tuple[bool, str]:
+        """Clone an instance from template -> new_name using ldconsole copy."""
+        if not template or not new_name:
+            raise ValueError("Template and new_name are required for cloning.")
+        self.logger.info("Cloning LDPlayer instance '%s' -> '%s' ...", template, new_name)
+        result = self._run_console(["copy", "--name", new_name, "--from", template])
+        summary = self._summarize_result(result)
+        if result.returncode != 0:
+            self.logger.warning("Clone command returned non-zero (%s -> %s): %s", template, new_name, summary)
+        else:
+            self.logger.info("Clone command succeeded (%s -> %s). %s", template, new_name, summary)
+        return result.returncode == 0, summary
+
+    def _remove_instance(self, name: str, timeout: int = 30) -> bool:
+        """Remove an LDPlayer instance via ldconsole; returns True on success."""
+        commands = [
+            ["remove", "--name", name],
+            ["delete", "--name", name],  # some ldconsole builds use delete
+        ]
+        for args in commands:
+            result = self._run_console(args)
+            summary = self._summarize_result(result)
+            if result.returncode == 0:
+                if self._wait_until_absent(name, timeout=timeout):
+                    self.logger.info("Removed LDPlayer instance '%s' using %s. %s", name, args[0], summary)
+                    return True
+                self.logger.error("ldconsole %s returned success but instance still present after wait. %s", args[0], summary)
+                return False
+            self.logger.debug("ldconsole %s failed for '%s': %s", args[0], name, summary)
+        self.logger.error("Failed to remove LDPlayer instance '%s' using ldconsole.", name)
+        return False
+
+    def _wait_until_absent(self, name: str, timeout: int = 30) -> bool:
+        start_ts = time.time()
+        while time.time() - start_ts < timeout:
+            exists = any(inst.name == name for inst in self.list_instances())
+            if not exists:
+                return True
+            time.sleep(1)
+        return False
+
+    def _wait_until_state(self, name: str, state: str, timeout: int = 30) -> bool:
+        """Wait until list2 reports the given state for the instance."""
+        start_ts = time.time()
+        desired = state.lower()
+        while time.time() - start_ts < timeout:
+            for inst in self.list_instances():
+                if inst.name == name and inst.state.lower() == desired:
+                    return True
+            time.sleep(1.5)
+        return False
+
+    def _wait_until_present(self, name: str, timeout: int = 30) -> bool:
+        start_ts = time.time()
+        while time.time() - start_ts < timeout:
+            exists = any(inst.name == name for inst in self.list_instances())
+            if exists:
+                return True
+            time.sleep(1.0)
+        return False
+
+    def _generate_fresh_name(self, base: str) -> str:
+        """Generate a unique fresh instance name based on the base name."""
+        base = base or "LDPlayer"
+        safe_base = base.replace(" ", "_")
+        existing = {inst.name.lower() for inst in self.list_instances()}
+        suffix = int(time.time())
+        candidate = f"{safe_base}_{suffix}"
+        counter = 1
+        while candidate.lower() in existing:
+            counter += 1
+            candidate = f"{safe_base}_{suffix}_{counter}"
+        return candidate
+
     # Helpers ------------------------------------------------------------
     def _run_console(self, args: list[str]) -> subprocess.CompletedProcess:
         cmd = [str(self.console)] + args
         self.logger.debug("ldconsole cmd: %s", " ".join(cmd))
         return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=self.console.parent)
+
+    def _summarize_result(self, proc: subprocess.CompletedProcess) -> str:
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        parts = [f"rc={proc.returncode}"]
+        if out:
+            parts.append(f"stdout={out}")
+        if err:
+            parts.append(f"stderr={err}")
+        return " | ".join(parts)
 
     def _parse_list2(self, lines: List[str]) -> List[DeviceInstance]:
         instances: List[DeviceInstance] = []

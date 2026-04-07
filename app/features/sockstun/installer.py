@@ -69,23 +69,34 @@ def ensure_sockstun_installed(
         return True
 
     if serial:
-        print(f"Installing Sockstun via adb from {apk_path} ...")
-        result = subprocess.run(
-            [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            msg = result.stderr.strip() or result.stdout.strip() or f"rc={result.returncode}"
+        print(f"Installing Sockstun via adb from {apk_path} (timeout 45s)...")
+        try:
+            result = subprocess.run(
+                [str(backend.adb.adb_path), "-s", serial, "install", "-r", str(apk_path)],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+        except subprocess.TimeoutExpired as exc:
+            msg = f"adb install timed out after {exc.timeout}s"
             print(f"ERROR: Sockstun install via adb failed: {msg}")
             if logger:
-                logger.error("Sockstun adb install failed: %s", msg)
-        else:
-            if _is_installed(backend, serial, pkg, pkg_filter):
-                print("Sockstun installed.")
-                return True
-            if logger:
-                logger.warning("Sockstun adb install returned 0 but verification failed.")
+                logger.error("Sockstun adb install timed out: %s", msg)
+            result = None
+
+        if result:
+            msg = result.stderr.strip() or result.stdout.strip() or f"rc={result.returncode}"
+            if result.returncode != 0:
+                print(f"ERROR: Sockstun install via adb failed: {msg}")
+                if logger:
+                    logger.error("Sockstun adb install failed: %s", msg)
+            else:
+                print(f"Sockstun adb install reported success: {msg}")
+                if _is_installed(backend, serial, pkg, pkg_filter):
+                    print("Sockstun installed.")
+                    return True
+                if logger:
+                    logger.warning("Sockstun adb install returned 0 but verification failed.")
 
     print("Trying ldconsole installapp for Sockstun...")
     ok, msg = backend.install_app_via_console(instance_name, apk_path)

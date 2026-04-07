@@ -1,6 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 import subprocess
+import os
 
 from app.cli.menu import MainMenu
 from app.core.config import load_config
@@ -29,13 +30,12 @@ def build_cli():
         logger.error(exc)
         return None
 
+    template_name = os.getenv("LDPLAYER_TEMPLATE", "LDPlayer_template")
+    if not _ensure_template_exists(ld_backend, template_name, logger.getChild("template")):
+        print("Template setup failed; cannot continue.")
+        return None
+
     instances = list(ld_backend.list_instances())
-    if not instances:
-        if not _handle_no_instances(ld_backend, logger.getChild("ldplayer")):
-            return None
-        instances = list(ld_backend.list_instances())
-        if not instances:
-            return None
 
     config = _ensure_default_instance(config, instances)
 
@@ -54,6 +54,7 @@ def build_cli():
         job_service=job_service,
         logger=logger.getChild("cli"),
         config=config,
+        template_name=template_name,
     )
 
 
@@ -84,8 +85,9 @@ def _handle_no_instances(ld_backend, logger) -> bool:
 
 
 def _print_ready_message(config):
-    print("\nSetup complete. Ready to use LDPlayer instance:", config.ldplayer.default_instance)
-    print("Tip: Use option 8 to launch and verify ADB connectivity.")
+    print("\nSetup complete.")
+    print("Tip: Use option 7 to set up the LDPlayer template (first time).")
+    print("Tip: Use option 8 to launch and verify ADB connectivity for a runtime instance.")
 
 
 def _print_first_run_steps():
@@ -118,6 +120,40 @@ def _maybe_launch_ldmultiplayer(logger):
     print("Could not find ldmultiplayer.exe. Please open LDPlayer Multi-Instance manually to create an instance.")
 
 
+def _ensure_template_exists(ld_backend, template_name: str, logger) -> bool:
+    """Ensure the template instance exists; if not, create and guide user to enable ADB/root."""
+    instances = list(ld_backend.list_instances())
+    if any(inst.name == template_name for inst in instances):
+        logger.info("Template '%s' already exists.", template_name)
+        return True
+
+    print(f"Template instance '{template_name}' not found. Creating it now...")
+    created = ld_backend.create_instance(template_name, resolution=(1080, 1920, 480))
+    if not created:
+        print("Failed to create template instance.")
+        logger.error("Template creation failed.")
+        return False
+
+    print("\nTemplate created. It must be prepared once:")
+    print(" 1) LDPlayer window will open.")
+    print(" 2) In Android Settings -> Other settings: enable ADB (Open local connection).")
+    print(" 3) Enable Root permission.")
+    print(" 4) Confirm resolution if needed (already set to 1080x1920 dpi 480).")
+    print(" 5) Close the emulator after saving.")
+    print("Press Enter to launch the template now and configure it...")
+    input()
+    ld_backend.launch_no_adb(template_name, timeout=60)
+    _print_first_run_steps()
+    input("Press Enter after you finish enabling ADB/root and close the emulator window...")
+    ld_backend.stop(template_name)
+    print("Template setup complete.")
+    try:
+        upsert_env({"LDPLAYER_TEMPLATE": template_name})
+    except Exception:
+        pass
+    return True
+
+
 def _ensure_adb(config, logger):
     try:
         client = ADBClient(config.adb, logger)
@@ -133,8 +169,6 @@ def _ensure_adb(config, logger):
         new_config = replace(config, adb=new_adb)
         try:
             client = ADBClient(new_config.adb, logger)
-            upsert_env({"ADB_PATH": path})
-            print("Saved ADB_PATH to .env")
             return client, new_config
         except FileNotFoundError as exc2:
             logger.error(exc2)
@@ -143,8 +177,16 @@ def _ensure_adb(config, logger):
 
 
 def _ensure_default_instance(config, instances):
-    names = [inst.name for inst in instances]
+    template_name = os.getenv("LDPLAYER_TEMPLATE", "LDPlayer_template")
+    names = [inst.name for inst in instances if inst.name != template_name]
+
+    if config.ldplayer.default_instance == template_name:
+        print("Default instance currently points to the template; leaving default unset to protect template.")
+        config = replace(config, ldplayer=replace(config.ldplayer, default_instance=""))
+
     if config.ldplayer.default_instance in names and config.ldplayer.default_instance:
+        return config
+    if not names:
         return config
     print("Available LDPlayer instances:")
     for n in names:
@@ -152,8 +194,6 @@ def _ensure_default_instance(config, instances):
     chosen = input(f"Choose default instance [{names[0]}]: ").strip() or names[0]
     new_ld = replace(config.ldplayer, default_instance=chosen)
     new_config = replace(config, ldplayer=new_ld)
-    upsert_env({"LDPLAYER_INSTANCE": chosen})
-    print(f"Saved LDPLAYER_INSTANCE={chosen} to .env")
     return new_config
 
 
