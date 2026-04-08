@@ -122,6 +122,34 @@ def update_account_record(phone_key: str, updates: Dict[str, Any]) -> None:
     _write_json(path, data)
 
 
+def update_current_account(updates: Dict[str, Any]) -> None:
+    """
+    Update the currently pointed account file (from current_account.json).
+    Falls back to active-dir update if phone_key is present but account_path missing.
+    """
+    pointer = get_current_account() or {}
+    phone_key = pointer.get("phone_key")
+    account_path = pointer.get("account_path")
+    print(f"[DEBUG] update_current_account: pointer={pointer}")
+    if account_path:
+        path = Path(account_path)
+        data = _load_existing(path)
+    elif phone_key:
+        path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
+        data = _load_existing(path)
+    else:
+        print("[DEBUG] update_current_account: no pointer, no phone_key; skipping")
+        return
+
+    now = _utc_now_iso()
+    data = _deep_merge(data, updates)
+    timestamps = data.get("timestamps", {})
+    timestamps["updated_at"] = now
+    data["timestamps"] = timestamps
+    _write_json(Path(path), data)
+    print(f"[DEBUG] update_current_account: wrote file {path}")
+
+
 def set_current_account(phone_key: str, path: Path) -> None:
     CURRENT_POINTER.parent.mkdir(parents=True, exist_ok=True)
     CURRENT_POINTER.write_text(

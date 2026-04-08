@@ -4,6 +4,12 @@ import time
 from app.adb.client import ADBClient
 
 from app.features.sockstun.config import SockstunConfig, load_sockstun_config
+from app.features.fivesim.storage import (
+    load_current_account_record,
+    update_current_account,
+    update_account_record,
+    CURRENT_POINTER,
+)
 
 
 def _load_first_proxy(path) -> str | None:
@@ -122,6 +128,55 @@ def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None,
         logger.info("SocksTun enable tap (788,1594) -> %s", (tap_enable or "").strip())
         logger.info("SocksTun Selected proxy: %s", proxy_line)
 
-
     print(f"SUCCESS: SocksTun proxy applied -> {host}:{port}")
     return True, proxy_line
+
+
+def persist_proxy_to_account(proxy_line: str, logger=None):
+    """
+    Persist a verified proxy to the current account.
+    Only call this after IP verification succeeds.
+    """
+    print(f"[DEBUG] persist_proxy_to_account: proxy_line={proxy_line}")
+    print(f"[DEBUG] persist_proxy_to_account: pointer file={CURRENT_POINTER}")
+    account = load_current_account_record() or {}
+    phone_key = account.get("phone_key")
+    if not account or not phone_key:
+        print("WARNING: No current account; proxy not persisted.")
+        return False
+
+    parts = proxy_line.split(":")
+    host = parts[0] if len(parts) > 0 else None
+    port = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    user = parts[2] if len(parts) > 2 else None
+    pwd = parts[3] if len(parts) > 3 else None
+
+    updates = {
+        "proxy": {
+            "raw": proxy_line,
+            "host": host,
+            "port": port,
+            "username": user,
+            "password": pwd,
+        }
+    }
+
+    try:
+        print("[DEBUG] persist_proxy_to_account: calling update_current_account")
+        update_current_account(updates)
+        path_used = "current_account pointer path"
+    except Exception as exc:
+        print(f"[DEBUG] persist_proxy_to_account: update_current_account failed: {exc}, falling back")
+        update_account_record(phone_key, updates)
+        path_used = f"active/{phone_key}.json"
+
+    # Read back and print proxy block to confirm
+    refreshed = load_current_account_record() or {}
+    proxy_after = (refreshed.get("proxy") or {})
+    print(f"[DEBUG] persist_proxy_to_account: path_used={path_used}")
+    print(f"[DEBUG] persist_proxy_to_account: proxy_after_write={proxy_after}")
+
+    if logger:
+        logger.info("Persisted proxy to current account: %s", proxy_line)
+    print("Proxy persisted to active account.")
+    return True

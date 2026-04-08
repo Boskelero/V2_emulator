@@ -7,6 +7,7 @@ from app.features.sockstun.config import SockstunConfig
 from app.features.sockstun.installer import is_sockstun_installed
 from app.features.fivesim.storage import (
     load_current_account_record,
+    update_current_account,
     update_account_record,
 )
 
@@ -100,21 +101,22 @@ def _consume_one_proxy(proxy_list_path: Path, logger=None):
 def _clear_account_proxy(logger=None):
     account = load_current_account_record() or {}
     phone_key = account.get("phone_key")
-    if not phone_key:
+    if not account or not phone_key:
         print("No current account; skipping account proxy clear.")
         return
-    update_account_record(
-        phone_key,
-        {
-            "proxy": {
-                "raw": None,
-                "host": None,
-                "port": None,
-                "username": None,
-                "password": None,
-            }
-        },
-    )
+    updates = {
+        "proxy": {
+            "raw": None,
+            "host": None,
+            "port": None,
+            "username": None,
+            "password": None,
+        }
+    }
+    try:
+        update_current_account(updates)
+    except Exception:
+        update_account_record(phone_key, updates)
     print("Cleared proxy info in current account.")
     if logger:
-        logger.info("Cleared proxy info for account %s", phone_key)
+        logger.info("Cleared proxy info for current account")

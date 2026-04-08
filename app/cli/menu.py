@@ -365,60 +365,23 @@ class MainMenu:
 
         sockstun_logger = self.logger.getChild("sockstun")
         sockstun_cfg = self.sockstun_cfg
-        already_installed = is_sockstun_installed(
-            backend=backend,
-            serial=serial,
-            config=sockstun_cfg,
-            logger=sockstun_logger,
-        )
+        from app.features.sockstun.setup_flow import setup_proxy_with_retry
 
-        ok = ensure_sockstun_installed(
+        ok, proxy_line, ip = setup_proxy_with_retry(
             backend=backend,
             instance_name=instance_name,
             config=sockstun_cfg,
             serial=serial,
             logger=sockstun_logger,
+            max_attempts=3,
         )
-        if not ok:
-            print("ERROR: Sockstun install failed.")
-            return False
-
-        # refresh serial after potential install / device change
-        serial = getattr(backend, "last_started_serial", None) or self._ensure_ldplayer_serial(backend, instance_name)
-
-        self._launch_sockstun(instance_name, backend, sockstun_cfg)
-
-        if serial and is_sockstun_installed(backend=backend, serial=serial, config=sockstun_cfg, logger=sockstun_logger):
-            try:
-                ok_proxy, proxy_line = set_sockstun_proxy(
-                    serial=serial, adb=backend.adb, config=sockstun_cfg, logger=sockstun_logger
-                )
-            except Exception as exc:
-                print(f"ERROR: Failed to set Sockstun proxy: {exc}")
-                return False
-            if ok_proxy:
-                proxy_label = proxy_line or "unknown proxy"
-                if already_installed:
-                    print(f"SUCCESS: Sockstun already installed; proxy set to {proxy_label}.")
-                else:
-                    print(f"SUCCESS: Sockstun installed and opened; proxy set to {proxy_label}.")
-                ip = verify_ip(adb=backend.adb, serial=serial)
-                if not ip:
-                    self.sockstun_ready = False
-                    print("WARNING: IP check failed on device (no host fallback). Proxy readiness not confirmed.")
-                else:
-                    self.sockstun_ready = True
-                    self.sockstun_ip = ip
-                    print(f"Sockstun device IP: {ip}")
-            else:
-                self.sockstun_ready = False
-                print("WARNING: Sockstun opened but proxy could not be set.")
-        else:
-            self.sockstun_ready = False
-            print("WARNING: Sockstun installed, but no ADB serial to set/verify proxy.")
-            return False
-
-        return True
+        self.sockstun_ready = ok and bool(ip)
+        if ok and ip:
+            self.sockstun_ip = ip
+            print(f"Proxy setup success. Device IP: {ip}")
+            return True
+        print("Proxy setup failed.")
+        return False
 
     def install_telegram(self):
         backend = self.device_manager.backends.get("ldplayer")
@@ -627,6 +590,18 @@ class MainMenu:
                 if line:
                     return line
         return None
+
+    def _consume_proxy_line(self, proxy_line: str):
+        proxy_path = Path("app/features/proxy/proxy-list.txt")
+        if not proxy_path.exists():
+            return
+        lines = [ln for ln in proxy_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        try:
+            lines.remove(proxy_line)
+        except ValueError:
+            if lines:
+                lines = lines[1:]  # fallback: consume first
+        proxy_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
     def _reset_proxy_flow(self):
         from app.features.sockstun.reset_proxy import reset_proxy_flow
