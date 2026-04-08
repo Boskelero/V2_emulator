@@ -143,9 +143,10 @@ def _dismiss_common_popups(*, adb: ADBClient, serial: str, logger=None) -> None:
 def _extract_code_from_xml(xml: str, logger=None) -> Optional[str]:
     """
     Extract my.telegram confirmation code from chat XML.
-    - prefer tokens near code-related phrases
-    - prefer alphanumeric with both letters and digits
-    - avoid short numeric-only junk
+    Valid codes:
+      - 5-8 digit numeric (common Telegram pattern)
+      - 6-16 alphanumeric containing at least one digit and one letter
+    Reject generic words (notifications, message, telegram, code, confirmation, login).
     """
     lines = xml.splitlines()
     code_lines = [ln for ln in lines if any(k in ln.lower() for k in ("code", "telegram"))]
@@ -154,9 +155,10 @@ def _extract_code_from_xml(xml: str, logger=None) -> Optional[str]:
     for ln in code_lines:
         for m in token_re.findall(ln):
             candidates.append(m)
+    filtered = [c for c in candidates if _is_valid_code(c)]
     if logger:
-        logger.info("my.telegram code candidates found: %d", len(candidates))
-    best = _select_best_candidate(candidates)
+        logger.info("my.telegram code candidates found: %d filtered: %d", len(candidates), len(filtered))
+    best = _select_best_candidate(filtered)
     if best and logger:
         logger.info("my.telegram selected code candidate: %s", best)
     return best
@@ -276,6 +278,10 @@ def _ensure_telegram_foreground(*, adb: ADBClient, serial: str, logger=None, bac
 def _save_mytelegram_code(phone_key: str | None, code: str, logger=None) -> bool:
     if not phone_key:
         return False
+    if not _is_valid_code(code):
+        if logger:
+            logger.warning("refusing to save invalid my.telegram code: %s", code)
+        return False
     try:
         current = load_current_account_record() or {}
         mt = current.get("my_telegram", {}) if current else {}
@@ -306,9 +312,17 @@ def _save_mytelegram_code(phone_key: str | None, code: str, logger=None) -> bool
 def _is_valid_code(code: str) -> bool:
     if not code or len(code) < 4:
         return False
-    # avoid short numeric-only tokens like "1080"
-    if code.isdigit() and len(code) < 6:
+    code_low = code.lower()
+    blacklist = {"notifications", "notification", "message", "messages", "telegram", "code", "confirmation", "login"}
+    if code_low in blacklist:
         return False
-    return True
+    if not re.fullmatch(r"[A-Za-z0-9]+", code):
+        return False
+    if code.isdigit():
+        return 5 <= len(code) <= 8
+    if code.isalpha():
+        return False
+    # mixed alphanumeric
+    return 6 <= len(code) <= 16 and any(ch.isdigit() for ch in code) and any(ch.isalpha() for ch in code)
 
 

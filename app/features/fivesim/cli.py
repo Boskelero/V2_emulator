@@ -14,6 +14,8 @@ from app.features.fivesim import (
     update_account_record,
     get_current_account,
 )
+from app.features.telegram.config import load_telegram_config
+from app.jobs.service import load_current_job_record
 
 
 class FiveSimMenu:
@@ -70,7 +72,10 @@ class FiveSimMenu:
             return
 
         proxy_line = self._first_proxy_line()
-        tg_pkg = os.getenv("TELEGRAM_PACKAGE", "org.telegram.messenger.web")
+        current_job = load_current_job_record() or {}
+        job_id = current_job.get("id")
+        session_type = (current_job.get("session_type") or "pyrogram") if current_job else "pyrogram"
+        tg_pkg = load_telegram_config().package
         record_path = create_account_record(
             phone_number=number.phone_number,
             order_id=number.order_id or "unknown-order",
@@ -81,6 +86,12 @@ class FiveSimMenu:
             operator=number.operator or operator,
             price=number.price,
             status=number.status or "NUMBER_RESERVED",
+            job_id=job_id,
+            session_type=session_type,
+            runtime_name=None,
+            preserve=None,
+            partial_reason=None,
+            final_status=None,
         )
         upsert_order(number)
         print(f"Number: {number.phone_number} (order {number.order_id})")

@@ -60,6 +60,12 @@ def create_account_record(
     operator: str | None = None,
     price: float | None = None,
     status: str = "NUMBER_RESERVED",
+    job_id: str | None = None,
+    session_type: str | None = None,
+    runtime_name: str | None = None,
+    preserve: bool | None = None,
+    partial_reason: str | None = None,
+    final_status: str | None = None,
 ) -> Path:
     phone_key = phone_number.lstrip("+")
     path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
@@ -75,6 +81,13 @@ def create_account_record(
         "provider": "fivesim",
         "order_id": order_id,
         "status": status,
+        "state": status,  # backward-compatible initial state
+        "job_id": job_id,
+        "session_type": session_type or "pyrogram",
+        "runtime_name": runtime_name,
+        "preserve": bool(preserve) if preserve is not None else False,
+        "partial_reason": partial_reason,
+        "final_status": final_status,
         "country": country,
         "service": service,
         "operator": operator,
@@ -100,6 +113,7 @@ def create_account_record(
         "pyrogram": {"session_string": None, "session_saved_at": None},
         "failure": {"has_failed": False, "step": None, "reason": None},
         "timestamps": {"created_at": now, "updated_at": now},
+        "last_updated_at": now,
     }
 
     if existing:
@@ -119,6 +133,7 @@ def update_account_record(phone_key: str, updates: Dict[str, Any]) -> None:
     timestamps = data.get("timestamps", {})
     timestamps["updated_at"] = now
     data["timestamps"] = timestamps
+    data["last_updated_at"] = now
     _write_json(path, data)
 
 
@@ -146,6 +161,7 @@ def update_current_account(updates: Dict[str, Any]) -> None:
     timestamps = data.get("timestamps", {})
     timestamps["updated_at"] = now
     data["timestamps"] = timestamps
+    data["last_updated_at"] = now
     _write_json(Path(path), data)
     print(f"[DEBUG] update_current_account: wrote file {path}")
 

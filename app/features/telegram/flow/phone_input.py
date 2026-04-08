@@ -8,6 +8,8 @@ from app.features.fivesim import (
     create_account_record,
     upsert_order,
 )
+from app.features.telegram.config import load_telegram_config
+from app.jobs.service import load_current_job_record
 
 
 def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
@@ -29,16 +31,28 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         return False, f"5sim error: {msg}", None, None
 
     # 2) Create/update account record
+    current_job = load_current_job_record() or {}
+    job_id = current_job.get("id")
+    session_type = (current_job.get("session_type") or "pyrogram") if current_job else "pyrogram"
+
+    tg_pkg = load_telegram_config().package
+
     record_path = create_account_record(
         phone_number=num.phone_number,
         order_id=num.order_id or "unknown-order",
         proxy_line=None,
-        package="org.telegram.messenger.web",
+        package=tg_pkg,
         country=num.country or cfg.default_country,
         service=num.product or cfg.default_product,
         operator=num.operator or cfg.default_operator,
         price=num.price,
         status=num.status or "NUMBER_RESERVED",
+        job_id=job_id,
+        session_type=session_type,
+        runtime_name=None,
+        preserve=None,
+        partial_reason=None,
+        final_status=None,
     )
     phone_key = num.phone_number.lstrip("+")
     upsert_order(

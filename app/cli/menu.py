@@ -10,6 +10,7 @@ from app.features.emulator.cli import EmulatorMenu
 from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
+from app.workflows.job_runner import JobRunner
 from app.features.sockstun import (
     is_sockstun_installed,
     load_sockstun_config,
@@ -51,6 +52,7 @@ class MainMenu:
         self.sockstun_ip = None
 
         self.cycle_runner = CycleRunner(job_service, device_manager, proxy_manager, logger, template_name)
+        self.job_runner = JobRunner(job_service=job_service, cycle_runner=self.cycle_runner, logger=logger.getChild("job_runner"))
         self.diagnostics = Diagnostics(device_manager, logger)
 
         self.actions: Dict[str, Callable[[], None]] = {
@@ -217,6 +219,12 @@ class MainMenu:
             print(f"Runtime: {result.runtime_instance}")
         if result.serial:
             print(f"ADB serial: {result.serial}")
+        if getattr(result, "preserve_runtime", False):
+            print("Runtime preserved for partial account; session pending.")
+        if getattr(result, "account_state", None):
+            print(f"Account state: {result.account_state}")
+        if getattr(result, "partial_reason", None):
+            print(f"Partial reason: {result.partial_reason}")
 
     def _get_any_serial(self, backend):
         """Return last known or first visible ADB serial for the backend."""
@@ -234,7 +242,7 @@ class MainMenu:
 
     def _print_header(self):
         print("\n=== Automation CLI ===")
-        print("1) Workflow tools")
+        print("1) Job tools")
         print("3) Proxy manager")
         print("4) LDPlayer tools")
         print("5) Settings")

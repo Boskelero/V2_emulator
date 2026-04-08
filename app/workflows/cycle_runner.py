@@ -15,17 +15,27 @@ from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import check_proxy_ip_allowed
 from app.adb.client import ADBClient
+from app.features.my_telegram.controller import start_my_telegram_flow
+from app.features.session.controller import build_session
 
 
 @dataclass
 class CycleResult:
-    status: str
+    status: str  # "success" | "partial" | "failed"
     reason: str
     attempts: int
     failures: int
     hard_reset_used: bool
     runtime_instance: Optional[str] = None
     serial: Optional[str] = None
+    account_state: Optional[str] = None
+    partial_reason: Optional[str] = None
+    stop_reason: Optional[str] = None
+    phone_key: Optional[str] = None
+    preserve_runtime: bool = False
+    tg_logged_in: bool = False
+    session_ready: bool = False
+    mytelegram_ready: bool = False
     extra: Dict[str, Any] = None
 
 
@@ -46,10 +56,14 @@ class CycleRunner:
     def run_workflow(self) -> CycleResult:
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
-            return CycleResult(status="failed", reason="no_ldplayer_backend", attempts=0, failures=0, hard_reset_used=False)
+            result = CycleResult(status="failed", reason="no_ldplayer_backend", attempts=0, failures=0, hard_reset_used=False, stop_reason="no_ldplayer_backend")
+            self._record_cycle_outcome(result)
+            return result
 
         # Keep only template + at most one runtime: remove stale non-template instances before starting.
-        self._cleanup_runtimes(backend, skip_names={self.template_name})
+        preserved = self._collect_preserved_runtime_names()
+        skip = {self.template_name, *preserved}
+        self._cleanup_runtimes(backend, skip_names=skip)
 
         attempts = 0
         failures = 0
@@ -73,15 +87,17 @@ class CycleRunner:
                         hard_reset_used=hard_reset_used,
                         runtime_instance=runtime_name,
                         serial=serial,
+                        stop_reason="runtime_clone_failed",
                     )
-                    self._cleanup_runtimes(backend, skip_names={self.template_name})
+                    self._cleanup_runtimes(backend, skip_names=skip)
+                    self._record_cycle_outcome(result)
                     return result
             current_runtime = runtime_name
 
             # 2) Runtime readiness (ADB shell usable)
             ready, ready_reason, serial = self._wait_for_runtime_ready(backend, serial)
             if not ready:
-                return CycleResult(
+                result = CycleResult(
                     status="failed",
                     reason=f"runtime_not_ready:{ready_reason}",
                     attempts=attempts,
@@ -89,7 +105,10 @@ class CycleRunner:
                     hard_reset_used=hard_reset_used,
                     runtime_instance=runtime_name,
                     serial=serial,
+                    stop_reason="runtime_not_ready",
                 )
+                self._record_cycle_outcome(result)
+                return result
 
             # 3) Proxy setup
             proxy_ok, proxy_reason, proxy_line = self._setup_proxy(backend, runtime_name, serial)
@@ -100,7 +119,7 @@ class CycleRunner:
                 # Treat ip_verify_failed and proxy_consumed as recoverable; no_proxies is terminal.
                 if stop_reason == "no_proxies":
                     print("No proxies left in proxy-list.txt. Please add more proxies.")
-                    return CycleResult(
+                    result = CycleResult(
                         status="failed",
                         reason=stop_reason,
                         attempts=attempts,
@@ -108,7 +127,10 @@ class CycleRunner:
                         hard_reset_used=hard_reset_used,
                         runtime_instance=runtime_name,
                         serial=serial,
+                        stop_reason="no_proxies",
                     )
+                    self._record_cycle_outcome(result)
+                    return result
 
                 if stop_reason in {"ip_verify_failed", "proxy_consumed", "proxy_failed"}:
                     self.logger.warning("Proxy setup failed (%s); uninstalling Sockstun and retrying...", stop_reason)
@@ -118,7 +140,7 @@ class CycleRunner:
                     continue
 
                 # Fallback: treat other proxy errors as terminal
-                return CycleResult(
+                result = CycleResult(
                     status="failed",
                     reason=stop_reason,
                     attempts=attempts,
@@ -126,22 +148,24 @@ class CycleRunner:
                     hard_reset_used=hard_reset_used,
                     runtime_instance=runtime_name,
                     serial=serial,
+                    stop_reason=stop_reason,
                 )
+                self._record_cycle_outcome(result)
+                return result
 
             # 4) Telegram flow
             tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
             if tg_ok:
                 if last_proxy_line:
                     self._persist_proxy_to_account(last_proxy_line)
-                return CycleResult(
-                    status="success",
-                    reason="ok",
-                    attempts=attempts,
-                    failures=failures,
-                    hard_reset_used=hard_reset_used,
-                    runtime_instance=runtime_name,
-                    serial=serial,
-                )
+                result = self._handle_telegram_success(backend=backend, runtime_name=runtime_name, serial=serial)
+                result.attempts = attempts
+                result.failures = failures
+                result.hard_reset_used = hard_reset_used
+                result.runtime_instance = runtime_name
+                result.serial = serial
+                self._record_cycle_outcome(result)
+                return result
 
             failures += 1
             self.logger.info("Telegram flow failed (reason=%s). failure_count=%s", tg_reason, failures)
@@ -156,8 +180,11 @@ class CycleRunner:
                     hard_reset_used=hard_reset_used,
                     runtime_instance=runtime_name,
                     serial=serial,
+                    stop_reason=tg_reason,
                 )
-                self._cleanup_runtimes(backend, skip_names={self.template_name})
+                self._mark_account_failed(tg_reason)
+                self._cleanup_runtimes(backend, skip_names=skip)
+                self._record_cycle_outcome(result)
                 return result
 
             if failures >= 3 and not hard_reset_used:
@@ -441,7 +468,7 @@ class CycleRunner:
         if not phone_key:
             return
         parsed = self._parse_proxy_line(proxy_line)
-        update_account_record(phone_key, {"proxy": parsed})
+        update_account_record(phone_key, {"proxy": parsed, "state": "PROXY_READY"})
 
     def _parse_proxy_line(self, proxy_line: str) -> dict:
         parts = proxy_line.split(":")
@@ -472,3 +499,239 @@ class CycleRunner:
 
         ok, msg = backend.run_app_via_console(instance_name, pkg)
         self.logger.info("Sockstun ldconsole runapp: ok=%s msg=%s", ok, msg)
+
+    # Outcome helpers ----------------------------------------------------
+    def _handle_telegram_success(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> CycleResult:
+        """
+        After Telegram login, attempt my.telegram, then session build based on session_type.
+        """
+        phone_key = self._current_phone_key()
+        mytg_logger = self.logger.getChild("my_telegram")
+        mytg_ok = start_my_telegram_flow(
+            backend=backend,
+            instance_name=runtime_name,
+            adb=backend.adb if backend else None,
+            serial=serial,
+            logger=mytg_logger,
+        )
+
+        session_type = self._current_session_type()
+        session_ok = False
+        session_string = None
+        session_reason = None
+
+        from app.features.fivesim.storage import update_account_record
+
+        record = None
+        api_id = None
+        api_hash = None
+        configured = False
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+            record = load_current_account_record() or {}
+            mt_block = record.get("my_telegram") or {}
+            api_id = mt_block.get("api_id")
+            api_hash = mt_block.get("api_hash")
+            configured = bool(api_id and api_hash)
+        except Exception:
+            configured = False
+
+        if mytg_ok and configured and session_type == "pyrogram":
+            sess_logger = self.logger.getChild("session.pyrogram")
+            session_ok, session_string, session_reason = build_session(
+                session_type="pyrogram",
+                logger=sess_logger,
+                return_string=True,
+                adb=backend.adb if backend else None,
+                serial=serial,
+                backend=backend,
+            )
+
+        if phone_key:
+            if mytg_ok:
+                if not configured:
+                    update_account_record(
+                        phone_key,
+                        {
+                            "state": "MYTG_PENDING",
+                            "preserve": True,
+                            "runtime_name": runtime_name,
+                            "partial_reason": "mytelegram_api_missing",
+                            "final_status": None,
+                            "telegram": {"logged_in": True},
+                            "my_telegram": {"configured": False},
+                        },
+                    )
+                elif session_ok and session_string:
+                    update_account_record(
+                        phone_key,
+                        {
+                            "state": "COMPLETE",
+                            "final_status": "COMPLETE",
+                            "preserve": True,
+                            "runtime_name": runtime_name,
+                            "partial_reason": None,
+                            "telegram": {"logged_in": True},
+                            "my_telegram": {"configured": True},
+                        },
+                    )
+                else:
+                    update_account_record(
+                        phone_key,
+                        {
+                            "state": "SESSION_PENDING",
+                            "preserve": True,
+                            "runtime_name": runtime_name,
+                            "partial_reason": session_reason or "session_not_generated",
+                            "final_status": None,
+                            "telegram": {"logged_in": True},
+                            "my_telegram": {"configured": True},
+                        },
+                    )
+            else:
+                update_account_record(
+                    phone_key,
+                    {
+                        "state": "MYTG_PENDING",
+                        "preserve": True,
+                        "runtime_name": runtime_name,
+                        "partial_reason": "mytelegram_not_completed",
+                        "final_status": None,
+                        "telegram": {"logged_in": True},
+                        "my_telegram": {"configured": False},
+                    },
+                )
+
+        if mytg_ok and configured and session_ok and session_string:
+            return CycleResult(
+                status="success",
+                reason="pyrogram_session_complete",
+                attempts=0,
+                failures=0,
+                hard_reset_used=False,
+                runtime_instance=runtime_name,
+                serial=serial,
+                account_state="COMPLETE",
+                partial_reason=None,
+                phone_key=phone_key,
+                preserve_runtime=True,
+                tg_logged_in=True,
+                session_ready=True,
+                mytelegram_ready=True,
+            )
+
+        if mytg_ok and not configured:
+            reason = "telegram_ok_mytg_pending:mytelegram_api_missing"
+            account_state = "MYTG_PENDING"
+            partial_reason = "mytelegram_api_missing"
+        elif mytg_ok:
+            reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
+            account_state = "SESSION_PENDING"
+            partial_reason = (session_reason or "session_not_generated")
+        else:
+            reason = "telegram_ok_mytg_pending"
+            account_state = "MYTG_PENDING"
+            partial_reason = "mytelegram_not_completed"
+
+        return CycleResult(
+            status="partial",
+            reason=reason,
+            attempts=0,
+            failures=0,
+            hard_reset_used=False,
+            runtime_instance=runtime_name,
+            serial=serial,
+            account_state=account_state,
+            partial_reason=partial_reason,
+            phone_key=phone_key,
+            preserve_runtime=True,
+            tg_logged_in=True,
+            session_ready=False,
+            mytelegram_ready=mytg_ok,
+        )
+
+    def _current_phone_key(self) -> Optional[str]:
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+        except Exception:
+            return None
+        record = load_current_account_record() or {}
+        return record.get("phone_key")
+
+    def _current_session_type(self) -> str:
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+        except Exception:
+            return "pyrogram"
+        record = load_current_account_record() or {}
+        return record.get("session_type") or "pyrogram"
+
+    def _record_cycle_outcome(self, result: CycleResult) -> None:
+        """Update job counters/status based on a completed cycle."""
+        job = self.job_service.get_current_job() if hasattr(self.job_service, "get_current_job") else None
+        if not job:
+            return
+
+        # Stop reasons update job status
+        if result.stop_reason:
+            self.job_service.update_job(job.id, status="stopped", stop_reason=result.stop_reason)
+
+        # Counters
+        if result.status == "success":
+            self.job_service.update_job(
+                job.id,
+                completed_count=job.completed_count + 1,
+                partial_count=job.partial_count,
+                failed_count=job.failed_count,
+            )
+        elif result.status == "partial":
+            self.job_service.update_job(
+                job.id,
+                completed_count=job.completed_count,
+                partial_count=job.partial_count + 1,
+                failed_count=job.failed_count,
+            )
+        elif result.status == "failed":
+            self.job_service.update_job(
+                job.id,
+                completed_count=job.completed_count,
+                partial_count=job.partial_count,
+                failed_count=job.failed_count + 1,
+            )
+
+    def _collect_preserved_runtime_names(self) -> set[str]:
+        """Scan account files for preserved runtimes to skip cleanup."""
+        names: set[str] = set()
+        try:
+            from pathlib import Path
+            import json
+
+            base = Path("data/accounts/active")
+            if not base.exists():
+                return names
+            for path in base.glob("*.json"):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8") or "{}")
+                except Exception:
+                    continue
+                if not data.get("preserve"):
+                    continue
+                runtime_name = data.get("runtime_name")
+                if runtime_name:
+                    names.add(runtime_name)
+        except Exception:
+            return names
+        return names
+
+    def _mark_account_failed(self, reason: str) -> None:
+        phone_key = self._current_phone_key()
+        if not phone_key:
+            return
+        try:
+            from app.features.fivesim.storage import update_account_record
+        except Exception:
+            return
+        update_account_record(
+            phone_key,
+            {"state": "FAILED", "failure": {"has_failed": True, "step": reason, "reason": reason}, "preserve": False},
+        )
