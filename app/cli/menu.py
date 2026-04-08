@@ -24,6 +24,7 @@ from app.features.telegram.flow.controller import start_controller
 from app.features.my_telegram.cli import MyTelegramMenu
 from app.features.telegram.cli import TelegramMenu
 from app.features.fivesim.cli import FiveSimMenu
+from app.features.session.cli import SessionMenu
 from app.workflows.cli import WorkflowMenu
 
 class MainMenu:
@@ -61,6 +62,7 @@ class MainMenu:
             "10": self.telegram_tools_menu,
             "12": self.my_telegram_tools_menu,
             "13": self.fivesim_tools_menu,
+            "14": self.session_tools_menu,
             "0": self.exit_app,
             "q": self.exit_app,
         }
@@ -99,6 +101,9 @@ class MainMenu:
     def my_telegram_tools_menu(self):
         MyTelegramMenu(self).show()
 
+    def session_tools_menu(self):
+        SessionMenu(self).show()
+
     def settings_menu(self):
         print("Config loaded from", self.config_path_display())
         print("Default LDPlayer instance:", self.config.ldplayer.default_instance)
@@ -121,114 +126,6 @@ class MainMenu:
     def run_diagnostics(self):
         report = self.diagnostics.run()
         print(report)
-
-    def test_ldplayer(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return False
-
-        # Clone a fresh runtime from the template and test ADB
-        print(f"Cloning runtime from template '{self.template_name}' ...")
-        ok, info = backend.hard_reset_instance(
-            name=None,
-            template_name=self.template_name,
-            wait_for_adb=True,
-            stop_timeout=10,
-        )
-        if not ok:
-            reason = (info or {}).get("reason") if isinstance(info, dict) else info
-            print(f"FAILED: Could not create runtime from template. Reason: {reason or 'unknown'}")
-            return False
-
-        runtime_name = info.get("new_instance")
-        serial = info.get("serial")
-
-        if serial:
-            print(f"SUCCESS: Runtime '{runtime_name}' is running. ADB serial: {serial}")
-            return True
-
-        # Fallback: try light launch + adb attach just in case
-        print("Runtime created but no ADB serial detected yet; attempting quick ADB attach...")
-        running = backend.launch_no_adb(runtime_name, timeout=45)
-        backend = self.device_manager.backends.get("ldplayer")
-        if not running:
-            print("ERROR: Launch failed. Enable ADB local connection in LDPlayer.")
-        # Attempt quick ADB connect (non-blocking)
-        instances = list(backend.list_instances())
-        inst = next((i for i in instances if i.name == runtime_name), None)
-        is_running_state = inst is not None and inst.state == "running"
-        running = running or is_running_state
-        serial = None
-        try:
-            before = set()
-            try:
-                before = set(backend.adb.devices())
-            except Exception:
-                before = set()
-            if inst and inst.adb_port:
-                # Wait for the port to start listening before giving up.
-                serial = backend.wait_for_adb_port(before, inst.adb_port, timeout=90, interval=5)
-                if serial:
-                    backend.last_started_serial = serial
-                    backend.last_started_adb_port = inst.adb_port
-            if not serial and inst and inst.adb_port:
-                backend._adb_connect_port(inst.adb_port)  # type: ignore[attr-defined]
-            if not serial:
-                serials = backend.adb.devices()
-                serial = serials[0] if serials else None
-            if serial:
-                backend.last_started_serial = serial
-                backend.last_started_adb_port = inst.adb_port if inst else None
-        except Exception:
-            serial = None
-        if not serial:
-            _print_adb_enable_steps()
-            print("No ADB device; will try ldconsole fallback.")
-
-        if running and serial:
-            print(f"SUCCESS: Runtime '{runtime_name}' running; ADB connected: {serial}")
-            return True
-        elif running:
-            print("WARNING: Instance running; ADB not reachable.")
-            return False
-        else:
-            print("ERROR: Instance not running.")
-            return False
-
-    def test_ldplayer_hard_reset(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return False
-
-        # Auto-pick a running runtime (non-template) to retire; if none, skip stop/remove.
-        insts = [
-            inst for inst in backend.list_instances()
-            if inst.name.lower() != self.template_name.lower() and inst.state == "running"
-        ]
-        instance_name = insts[0].name if insts else None
-        if instance_name:
-            print(f"Auto-selected runtime to retire: {instance_name}")
-        else:
-            print("No running runtime found; will just create a new one.")
-
-        print(f"Hard resetting (clone from template '{self.template_name}') ...")
-        ok, info = backend.hard_reset_instance(instance_name, template_name=self.template_name, remove_old=bool(instance_name))
-        if ok:
-            new_name = info.get("new_instance")
-            serial = info.get("serial")
-            tpl = info.get("template")
-            print(f"SUCCESS: Cloned from '{tpl}' to '{new_name}'. ADB serial: {serial or 'unknown'}")
-            if instance_name:
-                print(f"Old runtime '{instance_name}' was stopped/removed (best effort).")
-            else:
-                print("Old runtime not specified; only new runtime created.")
-            return True
-        reason = (info or {}).get("reason") if isinstance(info, dict) else info
-        tpl = info.get("template") if isinstance(info, dict) else None
-        print(f"FAILED: Hard reset error -> {reason or 'unknown'} (old: {instance_name}, template: {tpl or 'n/a'})")
-        return False
 
     def install_sockstun(self):
         backend = self.device_manager.backends.get("ldplayer")
@@ -345,6 +242,7 @@ class MainMenu:
         print("10) Telegram tools")
         print("12) MyTelegram tools")
         print("13) 5sim tools")
+        print("14) Session tools")
         print("0/q) Exit")
 
     def _require_proxy_ready(self, backend, instance_name: str, tg_cfg, tg_logger):
@@ -438,12 +336,3 @@ class MainMenu:
     def config_path_display(self) -> str:
         return str(getattr(self.config, "source_path", "config/settings.toml"))
 
-
-# Local helper for clear ADB instructions
-def _print_adb_enable_steps():
-    print("\nEnable ADB in LDPlayer (once per instance):")
-    print(" 1) In the LDPlayer window, open Settings -> Other settings.")
-    print(" 2) Set ADB debugging to 'Open local connection'.")
-    print(" 3) Enable Root permission.")
-    print(" 4) Save settings, then close/restart the emulator.")
-    print(" 5) Rerun option 10 in this menu.")
