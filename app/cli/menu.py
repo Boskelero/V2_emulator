@@ -25,6 +25,9 @@ from app.features.telegram import (
 )
 from app.features.telegram.flow.start import enter_telegram
 from app.features.telegram.flow.controller import start_controller
+from app.features.my_telegram.controller import start_my_telegram_flow
+from app.features.my_telegram.api_form import api_form_stub
+from app.features.my_telegram.http_fallback import run_http_fallback
 from app.features.fivesim import (
     FiveSimService,
     load_fivesim_config,
@@ -76,10 +79,11 @@ class MainMenu:
             "10": self.install_telegram,
             "11": self.setup_proxy_and_telegram,
             "12": self.activate_fivesim,
-            "13": self.config_my_telegram,
-            "14": self.create_telegram_session,
+            "13": self.login_my_telegram,
+            "14": self.set_api_title_short,
             "15": self.test_ldplayer_hard_reset,
-            "16": self.run_full_workflow_stub,
+            "16": self.run_http_my_telegram,
+            "17": self.run_full_workflow_stub,
             "0": self.exit_app,
             "q": self.exit_app,
         }
@@ -621,28 +625,80 @@ class MainMenu:
                     return line
         return None
 
-    def config_my_telegram(self):
-        from app.features.my_telegram import start_my_telegram_flow
-
+    def login_my_telegram(self):
         backend = self.device_manager.backends.get("ldplayer")
-        serial = None
-        if backend:
-            serial = self._get_any_serial(backend) or getattr(backend, "last_started_serial", None)
-        start_my_telegram_flow(
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return False
+
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return False
+
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+        if not serial:
+            print("ERROR: No ADB device available. Launch LDPlayer and retry.")
+            return False
+
+        logger = self.logger.getChild("my_telegram")
+        ok = start_my_telegram_flow(
             backend=backend,
-            instance_name=self.config.ldplayer.default_instance,
-            adb=backend.adb if backend else None,
+            instance_name=instance_name,
+            adb=backend.adb,
             serial=serial,
-            logger=self.logger.getChild("my_telegram"),
+            logger=logger,
         )
-
-    def create_telegram_session(self):
-        from app.features.telegram.session import create_session
-
-        logger = self.logger.getChild("telegram_session")
-        ok = create_session(logger=logger)
         if not ok:
-            print("Telegram session creation failed or was skipped.")
+            print("my.telegram login was skipped or failed.")
+            return False
+
+        print("Logged into my.telegram (login phase complete).")
+
+        chain = input("Run API title/short flow now? [y/N]: ").strip().lower()
+        if chain == "y":
+            return self.set_api_title_short()
+        return True
+
+    def set_api_title_short(self):
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return False
+
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return False
+
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+        if not serial:
+            print("ERROR: No ADB device available. Launch LDPlayer and retry.")
+            return False
+
+        logger = self.logger.getChild("my_telegram.api")
+        ok, reason = api_form_stub(adb=backend.adb, serial=serial, logger=logger)
+        if ok:
+            print("my.telegram API title/short flow completed.")
+            return True
+        print(f"my.telegram API flow failed (reason={reason or 'unknown'}).")
+        if reason == "browser_error_popup":
+            print("Switching to HTTP fallback...")
+            return self.run_http_my_telegram(auto=True)
+        return False
+
+    def run_http_my_telegram(self, auto: bool = False):
+        """
+        Manual CLI option 16 or auto fallback when browser create-app shows ERROR.
+        """
+        logger = self.logger.getChild("my_telegram.http")
+        ok, msg = run_http_fallback(logger=logger)
+        prefix = "AUTO" if auto else "CLI"
+        if ok:
+            print(f"{prefix} HTTP fallback succeeded: {msg or ''}".strip())
+        else:
+            print(f"{prefix} HTTP fallback failed: {msg or 'unknown'}")
+        return ok
 
     def exit_app(self):
         self.running = False
@@ -689,10 +745,11 @@ class MainMenu:
         print("10) Telegram (install/open) [requires proxy ready]")
         print("11) Setup proxy then Telegram")
         print("12) Activate 5sim")
-        print("13) Config my.telegram")
-        print("14) Create Telegram session")
+        print("13) Login to my.telegram")
+        print("14) Set API title and short")
         print("15) Test LDPlayer hard reset (clone from template)")
-        print("16) Run full workflow")
+        print("16) my telegram http request")
+        print("17) Run full workflow")
         print("0/q) Exit")
 
     def _launch_sockstun(self, instance_name: str, backend, config):

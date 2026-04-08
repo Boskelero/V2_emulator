@@ -56,6 +56,7 @@ class CycleRunner:
         hard_reset_used = False
         runtime_name = None
         serial = None
+        last_proxy_line = None
 
         while True:
             attempts += 1
@@ -92,6 +93,8 @@ class CycleRunner:
 
             # 3) Proxy setup
             proxy_ok, proxy_reason, proxy_line = self._setup_proxy(backend, runtime_name, serial)
+            if proxy_line:
+                last_proxy_line = proxy_line
             if not proxy_ok:
                 stop_reason = proxy_reason or "proxy_failed"
                 # Treat ip_verify_failed and proxy_consumed as recoverable; no_proxies is terminal.
@@ -128,6 +131,8 @@ class CycleRunner:
             # 4) Telegram flow
             tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
             if tg_ok:
+                if last_proxy_line:
+                    self._persist_proxy_to_account(last_proxy_line)
                 return CycleResult(
                     status="success",
                     reason="ok",
@@ -425,6 +430,32 @@ class CycleRunner:
             backend.adb.shell(f"pm uninstall {pkg}", device=serial)
         except Exception:
             pass
+
+    def _persist_proxy_to_account(self, proxy_line: str) -> None:
+        try:
+            from app.features.fivesim.storage import load_current_account_record, update_account_record
+        except Exception:
+            return
+        record = load_current_account_record() or {}
+        phone_key = record.get("phone_key")
+        if not phone_key:
+            return
+        parsed = self._parse_proxy_line(proxy_line)
+        update_account_record(phone_key, {"proxy": parsed})
+
+    def _parse_proxy_line(self, proxy_line: str) -> dict:
+        parts = proxy_line.split(":")
+        host = parts[0] if len(parts) > 0 else None
+        port = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        user = parts[2] if len(parts) > 2 else None
+        pwd = parts[3] if len(parts) > 3 else None
+        return {
+            "raw": proxy_line,
+            "host": host,
+            "port": port,
+            "username": user,
+            "password": pwd,
+        }
 
     def _launch_sockstun(self, instance_name: str, backend, config, serial: Optional[str]) -> None:
         pkg = config.package

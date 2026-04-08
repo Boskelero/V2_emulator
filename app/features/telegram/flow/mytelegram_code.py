@@ -6,9 +6,20 @@ from typing import Optional, Tuple
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 
 from app.adb.client import ADBClient
+from app.features.telegram.config import load_telegram_config
+from app.features.telegram.installer import launch_telegram
 
 
-def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, phone_key: str | None = None, logger=None) -> Tuple[bool, Optional[str], Optional[str]]:
+def fetch_login_code_from_telegram(
+    *,
+    adb: ADBClient,
+    serial: str | None,
+    phone_key: str | None = None,
+    logger=None,
+    backend=None,
+    instance_name: str | None = None,
+    package: str | None = None,
+) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Open the Telegram chat (fixed coords), extract the web login code,
     return to the existing my.telegram page, and paste the code.
@@ -16,6 +27,25 @@ def fetch_login_code_from_telegram(*, adb: ADBClient, serial: str | None, phone_
     """
     if not serial:
         return False, None, "no_serial"
+
+    resolved_pkg = package
+    if not resolved_pkg:
+        cfg_pkg = None
+        try:
+            cfg_pkg = load_telegram_config().package
+        except Exception:
+            cfg_pkg = None
+        resolved_pkg = cfg_pkg or "org.telegram.messenger"
+
+    if not _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=instance_name,
+        package=resolved_pkg,
+    ):
+        return False, None, "telegram_launch_failed"
 
     _dismiss_common_popups(adb=adb, serial=serial, logger=logger)
 
@@ -132,6 +162,27 @@ def _extract_code_from_xml(xml: str, logger=None) -> Optional[str]:
     return best
 
 
+def _select_best_candidate(candidates: list[str]) -> Optional[str]:
+    """
+    Heuristic selector for confirmation code:
+    - prefer 5-8 digit numeric codes (common Telegram pattern)
+    - then 6-12 alphanumeric containing both letters and digits
+    - else longest candidate
+    """
+    if not candidates:
+        return None
+
+    numeric = [c for c in candidates if c.isdigit() and 5 <= len(c) <= 8]
+    if numeric:
+        return numeric[0]
+
+    alnum = [c for c in candidates if 6 <= len(c) <= 12 and any(ch.isdigit() for ch in c) and any(ch.isalpha() for ch in c)]
+    if alnum:
+        return alnum[0]
+
+    return max(candidates, key=len)
+
+
 def _return_to_existing_mytelegram(*, adb: ADBClient, serial: str, logger=None) -> bool:
     """
     Bring the existing my.telegram browser task to foreground without opening a new tab.
@@ -168,6 +219,58 @@ def _paste_code_into_mytelegram(*, adb: ADBClient, serial: str, code: str, logge
         if logger:
             logger.debug("paste code into my.telegram failed: %s", exc)
         return False
+
+
+def _ensure_telegram_foreground(*, adb: ADBClient, serial: str, logger=None, backend=None, instance_name: str | None = None, package: str | None = None) -> bool:
+    cfg = load_telegram_config()
+    pkg = package or cfg.package or "org.telegram.messenger"
+    launcher_activity = cfg.launcher_activity or f"{pkg}/.DefaultIcon"
+
+    try:
+        # Try focused activity check first
+        adb.shell("uiautomator dump /sdcard/tg_focus.xml", device=serial)
+        xml = adb.shell("cat /sdcard/tg_focus.xml", device=serial) or ""
+        if pkg in xml:
+            return True
+    except Exception:
+        pass
+
+    # Explicitly launch Telegram
+    try:
+        if backend and instance_name:
+            try:
+                launch_telegram(
+                    backend=backend,
+                    instance_name=instance_name,
+                    config=cfg,
+                    serial=serial,
+                    logger=logger,
+                    package_override=pkg,
+                )
+            except Exception as exc:
+                if logger:
+                    logger.debug("telegram launch via backend failed: %s", exc)
+        else:
+            # adb direct launch
+            adb.shell(f"am start -n {launcher_activity}", device=serial)
+    except Exception as exc:
+        if logger:
+            logger.debug("telegram launch failed: %s", exc)
+        # fallback monkey
+        try:
+            adb.shell(f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial)
+        except Exception:
+            pass
+
+    time.sleep(2.0)
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_focus2.xml", device=serial)
+        xml2 = adb.shell("cat /sdcard/tg_focus2.xml", device=serial) or ""
+        if pkg in xml2:
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _save_mytelegram_code(phone_key: str | None, code: str, logger=None) -> bool:
@@ -209,17 +312,3 @@ def _is_valid_code(code: str) -> bool:
     return True
 
 
-def _select_best_candidate(candidates: list[str]) -> Optional[str]:
-    if not candidates:
-        return None
-    def score(tok: str) -> tuple:
-        has_letter = any(c.isalpha() for c in tok)
-        has_digit = any(c.isdigit() for c in tok)
-        length = len(tok)
-        return (
-            int(has_letter and has_digit),  # prefer mixed
-            length,  # prefer longer
-            int(has_letter),  # then letters
-        )
-    best = max(candidates, key=score)
-    return best

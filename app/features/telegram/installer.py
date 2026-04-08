@@ -12,6 +12,7 @@ from typing import Optional, Tuple
 
 from app.features.telegram.config import TelegramConfig, load_telegram_config
 from app.features.sockstun.verify_ip import verify_ip as device_verify_ip
+from app.features.fivesim.storage import load_current_account_record, update_account_record
 
 
 
@@ -223,6 +224,7 @@ def ensure_telegram_installed(
 
     if installed_now:
         print(f"Telegram already installed (package={detected_pkg}).")
+        _maybe_update_account_package(detected_pkg, logger)
         if launch_after:
             launch_telegram(
                 backend=backend,
@@ -254,6 +256,7 @@ def ensure_telegram_installed(
             if pkg_found:
                 detected_pkg = pkg_found
                 print(f"Telegram installed via adb (confirmed package={detected_pkg}).")
+                _maybe_update_account_package(detected_pkg, logger)
                 if launch_after:
                     launch_telegram(
                         backend=backend,
@@ -277,6 +280,7 @@ def ensure_telegram_installed(
     detected_pkg = _detect_telegram_package(backend, serial, logger=logger) or detected_pkg
     if _package_present(backend, serial, detected_pkg):
         print(f"Telegram already installed (package={detected_pkg}).")
+        _maybe_update_account_package(detected_pkg, logger)
         if launch_after:
             launch_telegram(
                 backend=backend,
@@ -315,6 +319,7 @@ def ensure_telegram_installed(
         if pkg_found:
             detected_pkg = pkg_found
             print(f"Telegram installed via ldconsole (confirmed package={detected_pkg}).")
+            _maybe_update_account_package(detected_pkg, logger)
             if launch_after:
                 launch_telegram(
                     backend=backend,
@@ -539,9 +544,26 @@ def launch_telegram(
 
     if focus_ok or act_ok:
         print("Telegram opened successfully.")
+        _maybe_update_account_package(pkg, logger)
     elif proc_ok:
         print("Telegram running (not in foreground).")
+        _maybe_update_account_package(pkg, logger)
     else:
         print("Telegram launch failed.")
 
     return None
+
+
+def _maybe_update_account_package(package: Optional[str], logger=None):
+    if not package:
+        return
+    account = load_current_account_record() or {}
+    phone_key = account.get("phone_key")
+    if not phone_key:
+        return
+    current_pkg = (account.get("telegram") or {}).get("package")
+    if current_pkg == package:
+        return
+    update_account_record(phone_key, {"telegram": {"package": package}})
+    if logger:
+        logger.info("Updated telegram.package in account to %s", package)

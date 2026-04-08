@@ -6,7 +6,7 @@ pip install -r requirements.txt
 ************************************************
 
 Start ENV in CMD:
-.venv\Scripts\activate.bat
+.\.venv\Scripts\activate.bat
 
 Start the Script:
 python main.py

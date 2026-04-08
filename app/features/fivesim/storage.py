@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.features.telegram.config import load_telegram_config
+
 from .models import FiveSimOrder, FiveSimSMS
 
 ACCOUNTS_ACTIVE_DIR = Path("data/accounts/active")
@@ -52,7 +54,7 @@ def create_account_record(
     phone_number: str,
     order_id: str,
     proxy_line: str | None,
-    package: str,
+    package: str | None,
     country: str,
     service: str,
     operator: str | None = None,
@@ -63,6 +65,9 @@ def create_account_record(
     path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
     existing = _load_existing(path)
     now = _utc_now_iso()
+
+    # resolve package: prefer provided, else config default
+    resolved_pkg = package or load_telegram_config().package
 
     data = {
         "phone_number": phone_number,
@@ -77,7 +82,7 @@ def create_account_record(
         "proxy": _parse_proxy(proxy_line),
         "sms": [],
         "telegram": {
-            "package": package,
+            "package": resolved_pkg,
             "app_opened": True,
             "phone_entered": False,
             "code_requested": False,
