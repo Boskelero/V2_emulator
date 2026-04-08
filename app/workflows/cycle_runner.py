@@ -553,7 +553,7 @@ class CycleRunner:
                     update_account_record(
                         phone_key,
                         {
-                            "state": "MYTG_PENDING",
+                            "state": "MYTG_API_FORM_PENDING",
                             "preserve": True,
                             "runtime_name": runtime_name,
                             "partial_reason": "mytelegram_api_missing",
@@ -622,7 +622,7 @@ class CycleRunner:
 
         if mytg_ok and not configured:
             reason = "telegram_ok_mytg_pending:mytelegram_api_missing"
-            account_state = "MYTG_PENDING"
+            account_state = "MYTG_API_FORM_PENDING"
             partial_reason = "mytelegram_api_missing"
         elif mytg_ok:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"

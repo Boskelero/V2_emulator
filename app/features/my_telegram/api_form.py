@@ -48,27 +48,31 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
         _mark_creation_status(phone_key, success=False, reason="form_fill_failed")
         return False, "form_fill_failed"
     if not _submit_create_application(adb, serial, logger):
-        print("ERROR: create_application_tap_failed")
-        _mark_creation_status(phone_key, success=False, reason="submit_tap_failed")
-        return False, "submit_tap_failed"
+        print("ERROR: create_application_submit_failed")
+        _mark_creation_status(phone_key, success=False, reason="submit_failed")
+        _mark_api_pending(phone_key, reason="mytelegram_create_app_not_submitted")
+        return False, "submit_failed"
 
     err_popup = _detect_error_popup(adb, serial, logger)
     if err_popup:
         if logger:
             logger.warning("my.telegram browser submit returned ERROR popup")
         _mark_creation_status(phone_key, success=False, reason="browser_error_popup")
+        _mark_api_pending(phone_key, reason="browser_error_popup")
         return False, "browser_error_popup"
 
     api_id_val, api_id_reason = _extract_api_value(adb, serial, kind="id", logger=logger)
     if not api_id_val:
         _log_fail("api_id_not_found", logger, api_id_reason)
         _mark_creation_status(phone_key, success=False, reason="api_id_not_found")
+        _mark_api_pending(phone_key, reason="api_id_not_found")
         return False, "api_id_not_found"
 
     api_hash_val, api_hash_reason = _extract_api_value(adb, serial, kind="hash", logger=logger)
     if not api_hash_val:
         _log_fail("api_hash_not_found", logger, api_hash_reason)
         _mark_creation_status(phone_key, success=False, reason="api_hash_not_found")
+        _mark_api_pending(phone_key, reason="api_hash_not_found")
         return False, "api_hash_not_found"
 
     if phone_key:
@@ -163,16 +167,24 @@ def _fill_create_application_form(adb: ADBClient, serial: str, app_title: str, s
 
 
 def _submit_create_application(adb: ADBClient, serial: str, logger=None) -> bool:
-    try:
-        adb.shell(f"input tap {CREATE_BTN_COORD[0]} {CREATE_BTN_COORD[1]}", device=serial)
-        time.sleep(2.5)
-        if logger:
-            logger.info("clicked create application")
+    # Already on result page?
+    if _detect_api_fields(adb, serial, logger):
         return True
-    except Exception as exc:
-        if logger:
-            logger.debug("create_application_tap_failed: %s", exc)
-        return False
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        coords = _locate_create_button(adb, serial, logger) or CREATE_BTN_COORD
+        try:
+            adb.shell(f"input tap {coords[0]} {coords[1]}", device=serial)
+            time.sleep(2.0)
+        except Exception as exc:
+            if logger:
+                logger.debug("create_application_tap_failed attempt %s: %s", attempt, exc)
+        if _detect_api_fields(adb, serial, logger):
+            if logger:
+                logger.info("Create Application succeeded after attempt %s", attempt)
+            return True
+        _scroll_create_button(adb, serial)
+    return False
 
 
 def _extract_api_value(adb: ADBClient, serial: str, *, kind: str, logger=None) -> Tuple[str | None, str | None]:
@@ -198,6 +210,43 @@ def _extract_api_value(adb: ADBClient, serial: str, *, kind: str, logger=None) -
         m = re.search(r"\b([A-Za-z0-9]{16,40})\b", xml)
         return (m.group(1), None) if m else (None, "api_hash_not_found")
     return None, "api_capture_failed"
+
+
+def _detect_api_fields(adb: ADBClient, serial: str, logger=None) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/api_fields.xml", device=serial)
+        xml = adb.shell("cat /sdcard/api_fields.xml", device=serial) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("api_fields_dump_failed: %s", exc)
+        return False
+    markers = ["API ID", "api_id", "App api_id", "API HASH", "api_hash"]
+    return any(m in xml for m in markers)
+
+
+def _locate_create_button(adb: ADBClient, serial: str, logger=None) -> Tuple[int, int] | None:
+    try:
+        adb.shell("uiautomator dump /sdcard/api_create_btn.xml", device=serial)
+        xml = adb.shell("cat /sdcard/api_create_btn.xml", device=serial) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("api_create_btn_dump_failed: %s", exc)
+        return None
+    pattern = re.compile(r'text="Create application".*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+    m = pattern.search(xml)
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def _scroll_create_button(adb: ADBClient, serial: str):
+    try:
+        x1, y1, x2, y2, dur = SWIPE_SCROLL
+        adb.shell(f"input swipe {x1} {y1} {x2} {y2} {dur}", device=serial)
+        time.sleep(0.6)
+    except Exception:
+        pass
 
 
 def _detect_error_popup(adb: ADBClient, serial: str, logger=None) -> bool:
@@ -230,6 +279,19 @@ def _mark_creation_status(phone_key: str | None, *, success: bool, reason: str |
                 "creation_last_attempt_at": _utc_now(),
                 "configured": success,
             }
+        },
+    )
+
+
+def _mark_api_pending(phone_key: str | None, reason: str) -> None:
+    if not phone_key:
+        return
+    update_account_record(
+        phone_key,
+        {
+            "state": "MYTG_API_FORM_PENDING",
+            "partial_reason": reason,
+            "preserve": True,
         },
     )
 
