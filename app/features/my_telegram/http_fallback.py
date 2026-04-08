@@ -3,13 +3,18 @@ from __future__ import annotations
 import re
 import time
 from typing import Tuple, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import requests
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 
 FALLBACK_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119 Safari/537.36"
+COOLDOWN_MAP = {
+    "short_retry": ("cooldown_60m", 60 * 60),
+    "cooldown_60m": ("cooldown_23h", 23 * 60 * 60),
+    "cooldown_23h": ("cooldown_23h", 23 * 60 * 60),
+}
 
 
 def run_http_fallback(*, logger=None) -> Tuple[bool, str | None]:
@@ -23,8 +28,19 @@ def run_http_fallback(*, logger=None) -> Tuple[bool, str | None]:
     if not phone or not phone_key:
         return False, "no_current_account"
 
-    # Guard: if already configured, skip
     mt = account.get("my_telegram", {}) or {}
+    cooldown_until = mt.get("cooldown_until")
+    if cooldown_until:
+        try:
+            until = datetime.fromisoformat(cooldown_until)
+            if until > datetime.now(timezone.utc):
+                msg = f"cooldown_active_until_{until.isoformat()}"
+                print(f"My.telegram cooldown active until {until}. Next retry method: {mt.get('next_retry_method') or 'http_fallback'}.")
+                return False, msg
+        except Exception:
+            pass
+
+    # Guard: if already configured, skip
     if mt.get("configured") and mt.get("api_id") and mt.get("api_hash"):
         return True, "already_configured"
 
@@ -51,17 +67,12 @@ def run_http_fallback(*, logger=None) -> Tuple[bool, str | None]:
     if not random_hash:
         return False, "random_hash_missing"
 
-    # Step 2: ask user for the code (manual to avoid repeated SMS spam)
-    # Use stored code if available; otherwise prompt once
-    code = None
-    mt = account.get("my_telegram") or {}
-    code = mt.get("confirmation_code") or account.get("sms_code")
+    # Step 2: obtain code (reuse stored; no interactive prompt here)
+    code = (account.get("my_telegram") or {}).get("confirmation_code") or account.get("sms_code")
     if not code:
-        print("HTTP fallback: A new my.telegram code was sent. Please enter it here (or press Enter to abort):")
-        code = input("Code: ").strip()
-    if not code:
-        _mark_status(phone_key, success=False, reason="code_not_provided")
-        return False, "code_not_provided"
+        _mark_status(phone_key, success=False, reason="code_not_available")
+        _apply_cooldown(phone_key, mt, failure_reason="code_not_available")
+        return False, "code_not_available"
 
     try:
         resp_login = session.post(
@@ -84,12 +95,14 @@ def run_http_fallback(*, logger=None) -> Tuple[bool, str | None]:
     ok, app = _get_or_create_app(session=session, logger=logger)
     if not ok or not app:
         _mark_status(phone_key, success=False, reason="app_create_failed")
+        _apply_cooldown(phone_key, mt, failure_reason="app_create_failed")
         return False, "app_create_failed"
 
     api_id, api_hash, app_title, short_name = app
     _persist(account, phone_key, api_id, api_hash, app_title, short_name)
     if logger:
         logger.info("http_fallback_success api_id=%s app_title=%s short=%s", api_id, app_title, short_name)
+    _clear_cooldown(phone_key)
     return True, "http_fallback_success"
 
 
@@ -102,8 +115,9 @@ def _get_or_create_app(*, session: requests.Session, logger=None) -> Tuple[bool,
         return True, (api_id, api_hash, title or "", short or "")
 
     # Create new app
-    title = title or f"FallbackApp{int(time.time())}"
-    short = short or f"fb{int(time.time())}"
+    now_suffix = int(time.time())
+    title = f"FallbackApp{now_suffix}"
+    short = f"fb{now_suffix}"
     data = {
         "app_title": title,
         "app_shortname": short,
@@ -165,6 +179,10 @@ def _persist(account, phone_key: str, api_id: str, api_hash: str, app_title: str
             "creation_status": "success",
             "creation_reason": None,
             "creation_last_attempt_at": _utc_now(),
+            "cooldown_until": None,
+            "cooldown_stage": None,
+            "next_retry_method": None,
+            "last_error": None,
         }
     )
     update_account_record(phone_key, {"my_telegram": mt})
@@ -182,6 +200,43 @@ def _mark_status(phone_key: str | None, *, success: bool, reason: str | None):
                 "creation_reason": None if success else reason,
                 "creation_last_attempt_at": _utc_now(),
                 "configured": success,
+            }
+        },
+    )
+
+
+def _apply_cooldown(phone_key: str, mt_block: dict, failure_reason: str):
+    stage = mt_block.get("cooldown_stage") or "short_retry"
+    next_stage, seconds = COOLDOWN_MAP.get(stage, ("cooldown_60m", 60 * 60))
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(seconds=seconds)
+    update_account_record(
+        phone_key,
+        {
+            "state": "MYTG_API_FORM_PENDING",
+            "partial_reason": failure_reason,
+            "preserve": True,
+            "rescue_needed": True,
+            "my_telegram": {
+                "cooldown_until": until.isoformat(),
+                "cooldown_stage": next_stage,
+                "next_retry_method": "http_fallback",
+                "last_error": failure_reason,
+                "last_retry_at": now.isoformat(),
+            },
+        },
+    )
+
+
+def _clear_cooldown(phone_key: str):
+    update_account_record(
+        phone_key,
+        {
+            "my_telegram": {
+                "cooldown_until": None,
+                "cooldown_stage": None,
+                "next_retry_method": None,
+                "last_error": None,
             }
         },
     )

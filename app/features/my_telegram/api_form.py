@@ -8,6 +8,7 @@ from typing import Tuple
 from app.adb.client import ADBClient
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 from datetime import datetime, timezone
+from datetime import timedelta
 
 # Stage 1: API tools link on "Your Telegram Core"
 API_TOOLS_COORD = (570, 1247)
@@ -51,6 +52,8 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
         print("ERROR: create_application_submit_failed")
         _mark_creation_status(phone_key, success=False, reason="submit_failed")
         _mark_api_pending(phone_key, reason="mytelegram_create_app_not_submitted")
+        _apply_cooldown(phone_key, seconds=300, stage="short_retry", next_method="http_fallback", last_error="browser_submit_failed")
+        _notify_cooldown(phone_key, runtime_name=None, seconds=300, next_method="http_fallback")
         return False, "submit_failed"
 
     err_popup = _detect_error_popup(adb, serial, logger)
@@ -59,6 +62,8 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
             logger.warning("my.telegram browser submit returned ERROR popup")
         _mark_creation_status(phone_key, success=False, reason="browser_error_popup")
         _mark_api_pending(phone_key, reason="browser_error_popup")
+        _apply_cooldown(phone_key, seconds=300, stage="short_retry", next_method="http_fallback", last_error="browser_error_popup")
+        _notify_cooldown(phone_key, runtime_name=None, seconds=300, next_method="http_fallback")
         return False, "browser_error_popup"
 
     api_id_val, api_id_reason = _extract_api_value(adb, serial, kind="id", logger=logger)
@@ -66,6 +71,8 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
         _log_fail("api_id_not_found", logger, api_id_reason)
         _mark_creation_status(phone_key, success=False, reason="api_id_not_found")
         _mark_api_pending(phone_key, reason="api_id_not_found")
+        _apply_cooldown(phone_key, seconds=300, stage="short_retry", next_method="http_fallback", last_error="api_id_not_found")
+        _notify_cooldown(phone_key, runtime_name=None, seconds=300, next_method="http_fallback")
         return False, "api_id_not_found"
 
     api_hash_val, api_hash_reason = _extract_api_value(adb, serial, kind="hash", logger=logger)
@@ -73,6 +80,8 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
         _log_fail("api_hash_not_found", logger, api_hash_reason)
         _mark_creation_status(phone_key, success=False, reason="api_hash_not_found")
         _mark_api_pending(phone_key, reason="api_hash_not_found")
+        _apply_cooldown(phone_key, seconds=300, stage="short_retry", next_method="http_fallback", last_error="api_hash_not_found")
+        _notify_cooldown(phone_key, runtime_name=None, seconds=300, next_method="http_fallback")
         return False, "api_hash_not_found"
 
     if phone_key:
@@ -292,8 +301,43 @@ def _mark_api_pending(phone_key: str | None, reason: str) -> None:
             "state": "MYTG_API_FORM_PENDING",
             "partial_reason": reason,
             "preserve": True,
+            "rescue_needed": True,
         },
     )
+
+
+def _apply_cooldown(phone_key: str | None, *, seconds: int, stage: str, next_method: str, last_error: str | None = None):
+    if not phone_key:
+        return
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(seconds=seconds)
+    update_account_record(
+        phone_key,
+        {
+            "my_telegram": {
+                "cooldown_until": until.isoformat(),
+                "cooldown_stage": stage,
+                "next_retry_method": next_method,
+                "last_error": last_error,
+                "last_retry_at": now.isoformat(),
+            }
+        },
+    )
+
+
+def _notify_cooldown(phone_key: str | None, runtime_name: str | None, seconds: int, next_method: str):
+    if not phone_key:
+        return
+    from app.features.fivesim.storage import load_current_account_record
+    account = load_current_account_record() or {}
+    runtime = runtime_name or account.get("runtime_name")
+    msg = (
+        "This preserved instance has entered a my.telegram cooling period.\n"
+        f"Next retry method: {next_method}\n"
+        f"Retry after: {seconds} seconds\n"
+        f"Runtime preserved: {runtime or 'unknown'}"
+    )
+    print(msg)
 
 
 def _utc_now() -> str:

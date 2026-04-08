@@ -23,6 +23,7 @@ class WorkflowMenu:
             print("7) Run single cycle")
             print("8) Setup proxy then Telegram")
             print("9) Run full workflow once")
+            print("10) Rescue tools")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -43,6 +44,8 @@ class WorkflowMenu:
                 self.setup_proxy_and_telegram()
             elif choice == "9":
                 self.run_full_workflow()
+            elif choice == "10":
+                self.rescue_tools()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -109,6 +112,10 @@ class WorkflowMenu:
 
     def pause_active_job(self):
         self.parent.job_runner.pause_active_job()
+
+    def rescue_tools(self):
+        from app.workflows.rescue_cli import RescueMenu
+        RescueMenu(self.parent).show()
 
     def run_cycle(self):
         result = self.parent.cycle_runner.run_once()

@@ -38,13 +38,6 @@ class JobRunner:
 
             result = self.cycle_runner.run_workflow()
 
-            if result.status == "partial" and getattr(result, "preserve_runtime", False):
-                reason = result.stop_reason or "preserved_partial_pending"
-                self.job_service.update_job(job.id, status="paused", stop_reason=reason)
-                self.logger.info("Job %s paused due to preserved partial runtime (reason=%s).", job.id, reason)
-                print("Job paused: preserved partial account requires attention.")
-                break
-
             # Refresh job after cycle (counters may have changed inside CycleRunner).
             job = self.job_service.get(job.id)
             if not job:
