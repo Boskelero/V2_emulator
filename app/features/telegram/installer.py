@@ -12,7 +12,6 @@ from typing import Optional, Tuple
 
 from app.features.telegram.config import TelegramConfig, load_telegram_config
 from app.features.sockstun.verify_ip import verify_ip as device_verify_ip
-from app.features.fivesim.storage import load_current_account_record, update_account_record
 
 
 
@@ -557,6 +556,8 @@ def launch_telegram(
 def _maybe_update_account_package(package: Optional[str], logger=None):
     if not package:
         return
+    from app.features.fivesim.storage import load_current_account_record, update_account_record
+
     account = load_current_account_record() or {}
     phone_key = account.get("phone_key")
     if not phone_key:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+import urllib.request
+import json
 from typing import Optional, Tuple
 
 from app.features.sockstun.config import SockstunConfig
@@ -21,7 +23,7 @@ def setup_proxy_with_retry(
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Install (if needed), launch, apply next proxy, verify IP, and persist only on success.
-    Consumes one proxy per attempt. Returns (ok, proxy_line, ip).
+    Consumes one proxy per attempt. Returns (ok, proxy_line, device_ip).
     """
     cfg = _resolve_paths(config)
     if not serial:
@@ -53,16 +55,28 @@ def setup_proxy_with_retry(
             print("ERROR: No proxy applied (proxy list empty?).")
             return False, None, None
 
-        ip = verify_ip(adb=backend.adb, serial=serial)
+        device_ip = verify_ip(adb=backend.adb, serial=serial)
+        host_ip = _host_ip_quiet()
 
         _consume_proxy_line(proxy_line, cfg.proxy_list_path, logger)
 
-        if ip:
+        if device_ip and host_ip and device_ip != host_ip:
+            print("Proxy gate passed (device IP differs from host IP).")
             print("Persisting verified proxy to active account...")
             print(f"[DEBUG] setup_flow: proxy_line={proxy_line}")
             persist_proxy_to_account(proxy_line, logger=logger)
-            print(f"SUCCESS: Proxy verified and saved. IP: {ip}")
-            return True, proxy_line, ip
+            print(f"SUCCESS: Proxy verified and saved. Device IP: {device_ip} Host IP: {host_ip}")
+            return True, proxy_line, device_ip
+        else:
+            reason = []
+            if not device_ip:
+                reason.append("device IP missing")
+            if not host_ip:
+                reason.append("host IP missing")
+            if device_ip and host_ip and device_ip == host_ip:
+                reason.append("device IP matches host IP (proxy inactive)")
+            reason_txt = "; ".join(reason) or "proxy gate failed"
+            print(f"Proxy verification failed: {reason_txt}.")
 
         attempts += 1
         print(f"Proxy failed verification (attempt {attempts}). Trying next proxy...")
@@ -120,3 +134,14 @@ def _resolve_paths(cfg: SockstunConfig) -> SockstunConfig:
         apk_path=apk_path,
         proxy_list_path=proxy_path,
     )
+
+
+def _host_ip_quiet(timeout: int = 8) -> Optional[str]:
+    url = "https://api.ipify.org?format=json"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            payload = resp.read().decode("utf-8")
+        data = json.loads(payload)
+        return data.get("ip")
+    except Exception:
+        return None

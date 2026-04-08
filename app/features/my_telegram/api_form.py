@@ -4,10 +4,10 @@ import random
 import re
 import time
 from typing import Tuple
-from datetime import datetime, timezone
 
 from app.adb.client import ADBClient
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+from datetime import datetime, timezone
 
 # Stage 1: API tools link on "Your Telegram Core"
 API_TOOLS_COORD = (570, 1247)
@@ -41,7 +41,6 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
     app_title_val, short_name_val = _generate_names()
 
     if not _open_api_dev_tools(adb, serial, logger):
-        print("ERROR: api_tools_open_failed")
         _mark_creation_status(phone_key, success=False, reason="open_api_tools_failed")
         return False, "open_api_tools_failed"
 

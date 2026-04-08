@@ -1,44 +1,30 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Callable, Dict
 
 from app.features.emulator.manager import DeviceManager
 from app.features.proxy.service import ProxyManager
+from app.features.proxy.cli import ProxyMenu
+from app.features.emulator.cli import EmulatorMenu
 from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.diagnostics import Diagnostics
 from app.features.sockstun import (
-    ensure_sockstun_installed,
     is_sockstun_installed,
     load_sockstun_config,
 )
-from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
-from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import (
     check_proxy_ip_allowed,
     ensure_telegram_installed,
     is_telegram_installed,
-    launch_telegram,
     load_telegram_config,
 )
-from app.features.telegram.flow.start import enter_telegram
 from app.features.telegram.flow.controller import start_controller
-from app.features.my_telegram.controller import start_my_telegram_flow
-from app.features.my_telegram.api_form import api_form_stub
-from app.features.my_telegram.http_fallback import run_http_fallback
-from app.features.fivesim import (
-    FiveSimService,
-    load_fivesim_config,
-    create_account_record,
-    list_orders,
-    load_current_account_record,
-    update_order_status,
-    upsert_order,
-    update_account_record,
-    get_current_account,
-)
+from app.features.my_telegram.cli import MyTelegramMenu
+from app.features.telegram.cli import TelegramMenu
+from app.features.fivesim.cli import FiveSimMenu
+from app.workflows.cli import WorkflowMenu
 
 class MainMenu:
     """Thin terminal menu that delegates to domain services/workflows."""
@@ -67,23 +53,14 @@ class MainMenu:
         self.diagnostics = Diagnostics(device_manager, logger)
 
         self.actions: Dict[str, Callable[[], None]] = {
-            "1": self.new_job,
-            "2": self.run_cycle,
+            "1": self.workflow_tools_menu,
             "3": self.proxy_manager_menu,
-            "4": self.emulator_manager_menu,
+            "4": self.emulator_tools_menu,
             "5": self.settings_menu,
             "6": self.run_diagnostics,
-            "7": self.setup_ldplayer_template,
-            "8": self.test_ldplayer,
-            "9": self.install_sockstun,
-            "10": self.install_telegram,
-            "11": self.setup_proxy_and_telegram,
-            "12": self.activate_fivesim,
-            "13": self.login_my_telegram,
-            "14": self.set_api_title_short,
-            "15": self.test_ldplayer_hard_reset,
-            "16": self.run_http_my_telegram,
-            "17": self.run_full_workflow_stub,
+            "10": self.telegram_tools_menu,
+            "12": self.my_telegram_tools_menu,
+            "13": self.fivesim_tools_menu,
             "0": self.exit_app,
             "q": self.exit_app,
         }
@@ -104,113 +81,23 @@ class MainMenu:
                 print("Invalid selection.")
 
     # Action handlers -----------------------------------------------------
-    def new_job(self):
-        name = input("Job name (blank for 'unnamed'): ").strip() or "unnamed"
-        job = self.job_service.create_job(name)
-        print(f"Created job {job.id} ({job.name}) status={job.status}")
-
-    def run_cycle(self):
-        result = self.cycle_runner.run_once()
-        self._print_cycle_result(result)
-
-    def run_full_workflow_stub(self):
-        result = self.cycle_runner.run_workflow()
-        self._print_cycle_result(result)
+    def workflow_tools_menu(self):
+        WorkflowMenu(self).show()
 
     def proxy_manager_menu(self):
-        proxy_path = self.proxy_manager.proxy_list_path
-        while True:
-            print("\n=== Proxy Manager ===")
-            print(f"File: {proxy_path}")
-            print("1) Show total proxies")
-            print("2) Add proxies (host:port or host:port:user:pass), blank line to finish")
-            print("3) Show first 5 proxies")
-            print("4) Reset current proxy (remove SocksTun + consume proxy)")
-            print("q) Back")
-            choice = input("Select: ").strip().lower()
-            if choice == "1":
-                total = self.proxy_manager.file_count()
-                print(f"Total proxies: {total}")
-            elif choice == "2":
-                print("Paste proxies, one per line. Blank line to finish:")
-                lines: list[str] = []
-                while True:
-                    line = input().strip()
-                    if not line:
-                        break
-                    lines.append(line)
-                added = self.proxy_manager.file_add_proxies(lines)
-                print(f"Added {added} new proxies.")
-            elif choice == "3":
-                first = self.proxy_manager.file_first_lines(5)
-                if not first:
-                    print("No proxies found.")
-                else:
-                    print("First proxies:")
-                    for ln in first:
-                        print(f"- {ln}")
-            elif choice == "4":
-                self._reset_proxy_flow()
-            elif choice in {"q", "quit", "back"}:
-                return
-            else:
-                print("Invalid selection.")
+        ProxyMenu(self).show()
 
-    def setup_ldplayer_template(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return False
-        if any(inst.name == self.template_name for inst in backend.list_instances()):
-            print(f"Template '{self.template_name}' already exists. Keep it read-only.")
-            return True
+    def emulator_tools_menu(self):
+        EmulatorMenu(self).show()
 
-        print(f"Creating template instance '{self.template_name}' ...")
-        created = backend.create_instance(self.template_name, resolution=(1080, 1920, 480))
-        if not created:
-            print("Template creation failed.")
-            return False
+    def telegram_tools_menu(self):
+        TelegramMenu(self).show()
 
-        print("\nTemplate created. Configure it once:")
-        _print_adb_enable_steps()
-        print("Template will launch now so you can enable settings inside Android...")
-        backend.launch_no_adb(self.template_name, timeout=60)
-        input("Press Enter after enabling ADB/local connection, enabling root, and closing the emulator window...")
-        backend.stop(self.template_name)
-        print("Template setup done. It will be used for future clones.")
-        try:
-            from app.core.env import upsert_env
-            upsert_env({"LDPLAYER_TEMPLATE": self.template_name})
-        except Exception:
-            pass
-        return True
+    def fivesim_tools_menu(self):
+        FiveSimMenu(self).show()
 
-    def emulator_manager_menu(self):
-        backends = self.device_manager.list_backends()
-        if not backends:
-            print("No device backends registered.")
-            return
-        print(f"Available backends: {', '.join(backends)}")
-        target = input(f"Select backend [{backends[0]}]: ").strip() or backends[0]
-        instances = self.device_manager.list_instances(target)
-        if instances:
-            print(f"{target} instances:")
-            for inst in instances:
-                print(f"- {inst.name} ({inst.state})")
-        else:
-            print(f"No instances found for backend '{target}'.")
-        action = input("Start (s) / Stop (x) an instance? [Enter to skip]: ").strip().lower()
-        if action in {"s", "x"}:
-            name = input("Instance name: ").strip()
-            if not name:
-                print("No instance name provided.")
-                return
-            if action == "s":
-                ok = self.device_manager.start_instance(target, name)
-                print("Start result:", "ok" if ok else "failed")
-            else:
-                ok = self.device_manager.stop_instance(target, name)
-                print("Stop result:", "ok" if ok else "failed")
+    def my_telegram_tools_menu(self):
+        MyTelegramMenu(self).show()
 
     def settings_menu(self):
         print("Config loaded from", self.config_path_display())
@@ -343,13 +230,6 @@ class MainMenu:
         print(f"FAILED: Hard reset error -> {reason or 'unknown'} (old: {instance_name}, template: {tpl or 'n/a'})")
         return False
 
-    def setup_proxy_and_telegram(self):
-        ok = self.install_sockstun()
-        if ok is False:
-            print("Telegram skipped because proxy setup failed.")
-            return
-        self.install_telegram()
-
     def install_sockstun(self):
         backend = self.device_manager.backends.get("ldplayer")
         if not backend:
@@ -424,283 +304,6 @@ class MainMenu:
             print(f"Telegram failed: {err or 'unknown error'}.")
         return success
 
-    def activate_fivesim(self):
-        cfg = load_fivesim_config()
-        svc = FiveSimService(cfg)
-        print("\n=== 5sim ===")
-        print("1) Check balance")
-        print("2) Buy number")
-        print("3) Check SMS for active order")
-        print("4) Cancel order")
-        print("5) Finish/mark success")
-        print("6) Show stored active orders")
-        print("q) Back")
-        choice = input("Select 5sim action: ").strip().lower()
-        if choice == "1":
-            self._fivesim_balance(svc)
-        elif choice == "2":
-            self._fivesim_buy_number(svc, cfg)
-        elif choice == "3":
-            self._fivesim_check_sms(svc)
-        elif choice == "4":
-            self._fivesim_cancel_order(svc)
-        elif choice == "5":
-            self._fivesim_finish_order(svc)
-        elif choice == "6":
-            self._fivesim_show_orders()
-        else:
-            print("Back.")
-
-    # 5sim helpers --------------------------------------------------------
-    def _fivesim_balance(self, svc: FiveSimService) -> None:
-        try:
-            balance = svc.get_balance()
-            if balance is None:
-                print("Could not read balance.")
-                return
-            print(f"Balance: {balance}")
-        except Exception as exc:
-            print(f"5sim error: {exc}")
-
-    def _fivesim_buy_number(self, svc: FiveSimService, cfg) -> None:
-        country = input(f"Country [{cfg.default_country}]: ").strip() or cfg.default_country
-        product = input(f"Product [{cfg.default_product}]: ").strip() or cfg.default_product
-        operator = input(f"Operator [{cfg.default_operator}]: ").strip() or cfg.default_operator
-
-        try:
-            number = svc.get_number(country=country, product=product, operator=operator)
-        except Exception as exc:
-            print(f"5sim error: {exc}")
-            return
-
-        proxy_line = self._first_proxy_line()
-        tg_pkg = os.getenv("TELEGRAM_PACKAGE", "org.telegram.messenger.web")
-        record_path = create_account_record(
-            phone_number=number.phone_number,
-            order_id=number.order_id or "unknown-order",
-            proxy_line=proxy_line,
-            package=tg_pkg,
-            country=number.country or country,
-            service=number.product or product,
-            operator=number.operator or operator,
-            price=number.price,
-            status=number.status or "NUMBER_RESERVED",
-        )
-        upsert_order(number)
-        print(f"Number: {number.phone_number} (order {number.order_id})")
-        print(f"Account record: {record_path}")
-
-    def _fivesim_check_sms(self, svc: FiveSimService) -> None:
-        order_id, phone_key = self._resolve_order_id()
-        if not order_id:
-            print("No order selected.")
-            return
-        try:
-            sms, code = svc.get_sms(order_id)
-        except Exception as exc:
-            print(f"5sim error: {exc}")
-            return
-        if not sms:
-            print("No SMS yet.")
-            return
-        last = sms[-1]
-        print(f"Latest SMS: {last.sender or 'unknown'} -> {last.text}")
-        if code:
-            print(f"Code: {code}")
-        update_order_status(order_id, status="SMS_RECEIVED", sms=sms, code=code)
-        if phone_key and code:
-            update_account_record(
-                phone_key,
-                {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
-            )
-
-    def _fivesim_cancel_order(self, svc: FiveSimService) -> None:
-        order_id, phone_key = self._resolve_order_id()
-        if not order_id:
-            print("No order selected.")
-            return
-        try:
-            ok = svc.cancel_order(order_id)
-        except Exception as exc:
-            print(f"5sim error: {exc}")
-            return
-        update_order_status(order_id, status="CANCELED")
-        if phone_key:
-            update_account_record(phone_key, {"status": "CANCELED"})
-        print("Canceled." if ok else "Cancel request sent (check status).")
-
-    def _fivesim_finish_order(self, svc: FiveSimService) -> None:
-        order_id, phone_key = self._resolve_order_id()
-        if not order_id:
-            print("No order selected.")
-            return
-        try:
-            ok = svc.finish_order(order_id)
-        except Exception as exc:
-            print(f"5sim error: {exc}")
-            return
-        update_order_status(order_id, status="FINISHED")
-        if phone_key:
-            update_account_record(phone_key, {"status": "FINISHED"})
-        print("Marked as finished." if ok else "Finish request sent (check status).")
-
-    def _fivesim_show_orders(self) -> None:
-        orders = list_orders(active_only=False)
-        if not orders:
-            print("No orders stored.")
-            return
-        print("Stored orders:")
-        for o in orders:
-            print(
-                f"- {o.get('order_id')} {o.get('phone_number')} "
-                f"{o.get('country')}/{o.get('operator')} {o.get('product')} "
-                f"status={o.get('status')}"
-            )
-
-    def _resolve_order_id(self) -> tuple[str | None, str | None]:
-        current = get_current_account() or {}
-        phone_key = current.get("phone_key")
-        if phone_key:
-            record = load_current_account_record() or {}
-            return record.get("order_id"), phone_key
-        orders = list_orders(active_only=True)
-        if not orders:
-            return None, None
-        if len(orders) == 1:
-            o = orders[0]
-            return o.get("order_id"), None
-        print("Select order id:")
-        for idx, o in enumerate(orders, start=1):
-            print(f"{idx}) {o.get('order_id')} {o.get('phone_number')} status={o.get('status')}")
-        choice = input("Enter number: ").strip()
-        try:
-            sel = int(choice) - 1
-            if 0 <= sel < len(orders):
-                o = orders[sel]
-                return o.get("order_id"), None
-        except Exception:
-            pass
-        return None, None
-
-    def _first_proxy_line(self) -> str | None:
-        proxy_path = Path("app/features/proxy/proxy-list.txt")
-        if proxy_path.exists():
-            for line in proxy_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line:
-                    return line
-        return None
-
-    def _consume_proxy_line(self, proxy_line: str):
-        proxy_path = Path("app/features/proxy/proxy-list.txt")
-        if not proxy_path.exists():
-            return
-        lines = [ln for ln in proxy_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        try:
-            lines.remove(proxy_line)
-        except ValueError:
-            if lines:
-                lines = lines[1:]  # fallback: consume first
-        proxy_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-
-    def _reset_proxy_flow(self):
-        from app.features.sockstun.reset_proxy import reset_proxy_flow
-
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return
-
-        instance_name = self.config.ldplayer.default_instance
-        if not instance_name:
-            print("ERROR: No LDPlayer instance configured.")
-            return
-
-        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
-
-        reset_proxy_flow(
-            backend=backend,
-            instance_name=instance_name,
-            config=self.sockstun_cfg,
-            serial=serial,
-            logger=self.logger.getChild("proxy.reset"),
-        )
-
-    def login_my_telegram(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return False
-
-        instance_name = self.config.ldplayer.default_instance
-        if not instance_name:
-            print("ERROR: No LDPlayer instance configured.")
-            return False
-
-        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
-        if not serial:
-            print("ERROR: No ADB device available. Launch LDPlayer and retry.")
-            return False
-
-        logger = self.logger.getChild("my_telegram")
-        ok = start_my_telegram_flow(
-            backend=backend,
-            instance_name=instance_name,
-            adb=backend.adb,
-            serial=serial,
-            logger=logger,
-        )
-        if not ok:
-            print("my.telegram login was skipped or failed.")
-            return False
-
-        print("Logged into my.telegram (login phase complete).")
-
-        chain = input("Run API title/short flow now? [y/N]: ").strip().lower()
-        if chain == "y":
-            return self.set_api_title_short()
-        return True
-
-    def set_api_title_short(self):
-        backend = self.device_manager.backends.get("ldplayer")
-        if not backend:
-            print("LDPlayer backend unavailable.")
-            return False
-
-        instance_name = self.config.ldplayer.default_instance
-        if not instance_name:
-            print("ERROR: No LDPlayer instance configured.")
-            return False
-
-        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
-        if not serial:
-            print("ERROR: No ADB device available. Launch LDPlayer and retry.")
-            return False
-
-        logger = self.logger.getChild("my_telegram.api")
-        ok, reason = api_form_stub(adb=backend.adb, serial=serial, logger=logger)
-        if ok:
-            print("my.telegram API title/short flow completed.")
-            return True
-        print(f"my.telegram API flow failed (reason={reason or 'unknown'}).")
-        if reason == "browser_error_popup":
-            print("Switching to HTTP fallback...")
-            return self.run_http_my_telegram(auto=True)
-        return False
-
-    def run_http_my_telegram(self, auto: bool = False):
-        """
-        Manual CLI option 16 or auto fallback when browser create-app shows ERROR.
-        """
-        logger = self.logger.getChild("my_telegram.http")
-        ok, msg = run_http_fallback(logger=logger)
-        prefix = "AUTO" if auto else "CLI"
-        if ok:
-            print(f"{prefix} HTTP fallback succeeded: {msg or ''}".strip())
-        else:
-            print(f"{prefix} HTTP fallback failed: {msg or 'unknown'}")
-        return ok
-
     def exit_app(self):
         self.running = False
         print("Bye!")
@@ -734,42 +337,15 @@ class MainMenu:
 
     def _print_header(self):
         print("\n=== Automation CLI ===")
-        print("1) New job")
-        print("2) Run cycle")
+        print("1) Workflow tools")
         print("3) Proxy manager")
-        print("4) Emulator manager")
+        print("4) LDPlayer tools")
         print("5) Settings")
         print("6) Diagnostics")
-        print("7) Setup LDPlayer template (first-time setup)")
-        print("8) Create runtime from template + test ADB")
-        print("9) Setup proxy (Sockstun + verify IP)")
-        print("10) Telegram (install/open) [requires proxy ready]")
-        print("11) Setup proxy then Telegram")
-        print("12) Activate 5sim")
-        print("13) Login to my.telegram")
-        print("14) Set API title and short")
-        print("15) Test LDPlayer hard reset (clone from template)")
-        print("16) my telegram http request")
-        print("17) Run full workflow")
+        print("10) Telegram tools")
+        print("12) MyTelegram tools")
+        print("13) 5sim tools")
         print("0/q) Exit")
-
-    def _launch_sockstun(self, instance_name: str, backend, config):
-        pkg = config.package
-        serial = self._get_any_serial(backend)
-
-        if serial:
-            print("Launch Sockstun via adb monkey...")
-            try:
-                backend.adb.shell(
-                    f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", device=serial
-                )
-                return
-            except Exception as exc:
-                print(f"ERROR: ADB launch failed: {exc}")
-
-        print("Launch Sockstun via ldconsole runapp...")
-        ok, msg = backend.run_app_via_console(instance_name, pkg)
-        print("ldconsole runapp:", "ok" if ok else f"failed ({msg})")
 
     def _require_proxy_ready(self, backend, instance_name: str, tg_cfg, tg_logger):
         serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
