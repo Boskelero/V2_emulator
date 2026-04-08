@@ -42,7 +42,6 @@ def _device_ip(adb: ADBClient, serial: Optional[str], commands: list[str]) -> tu
         errors.append(f"{cmd} -> unexpected output: {text[:120]}")
     return None, errors
 
-
 def verify_ip(
     *,
     adb: Optional[ADBClient] = None,
