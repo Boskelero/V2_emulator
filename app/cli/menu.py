@@ -125,6 +125,7 @@ class MainMenu:
             print("1) Show total proxies")
             print("2) Add proxies (host:port or host:port:user:pass), blank line to finish")
             print("3) Show first 5 proxies")
+            print("4) Reset current proxy (remove SocksTun + consume proxy)")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -148,6 +149,8 @@ class MainMenu:
                     print("First proxies:")
                     for ln in first:
                         print(f"- {ln}")
+            elif choice == "4":
+                self._reset_proxy_flow()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -624,6 +627,29 @@ class MainMenu:
                 if line:
                     return line
         return None
+
+    def _reset_proxy_flow(self):
+        from app.features.sockstun.reset_proxy import reset_proxy_flow
+
+        backend = self.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return
+
+        instance_name = self.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return
+
+        serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
+
+        reset_proxy_flow(
+            backend=backend,
+            instance_name=instance_name,
+            config=self.sockstun_cfg,
+            serial=serial,
+            logger=self.logger.getChild("proxy.reset"),
+        )
 
     def login_my_telegram(self):
         backend = self.device_manager.backends.get("ldplayer")
