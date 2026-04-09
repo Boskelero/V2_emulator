@@ -37,6 +37,8 @@ def fetch_login_code_from_telegram(
             cfg_pkg = None
         resolved_pkg = cfg_pkg or "org.telegram.messenger"
 
+    if logger:
+        logger.info("mytelegram: ensure telegram foreground (pkg=%s)", resolved_pkg)
     if not _ensure_telegram_foreground(
         adb=adb,
         serial=serial,
@@ -45,26 +47,56 @@ def fetch_login_code_from_telegram(
         instance_name=instance_name,
         package=resolved_pkg,
     ):
+        if logger:
+            logger.info("mytelegram: telegram foreground failed")
         return False, None, "telegram_launch_failed"
 
     _dismiss_common_popups(adb=adb, serial=serial, logger=logger)
 
+    if logger:
+        logger.info("mytelegram: open chat by coords")
     if not _open_chat_by_coords(adb=adb, serial=serial, logger=logger):
+        if logger:
+            logger.info("mytelegram: chat_open_failed")
         return False, None, "chat_open_failed"
 
-    code_ok, code = _tap_and_extract_code(adb=adb, serial=serial, logger=logger)
+    if logger:
+        logger.info("mytelegram: begin code extraction retries")
+    code_ok = False
+    code = None
+    for attempt in range(1, 4):
+        code_ok, code = _tap_and_extract_code(adb=adb, serial=serial, logger=logger)
+        if code_ok and code:
+            break
+        if logger:
+            logger.info("mytelegram: code attempt %s failed (%s); retrying after delay", attempt, code or "none")
+        time.sleep(2.0)
     if not code_ok or not code:
         return False, None, code or "code_not_found"
+    if logger:
+        logger.info("mytelegram: code extracted %s", code)
 
     if not _save_mytelegram_code(phone_key, code, logger):
+        if logger:
+            logger.info("mytelegram: save code failed")
         return False, None, "mytelegram_code_save_failed"
 
+    if logger:
+        logger.info("mytelegram: returning to browser")
     if not _return_to_existing_mytelegram(adb=adb, serial=serial, logger=logger):
+        if logger:
+            logger.info("mytelegram: browser_return_failed")
         return False, None, "browser_return_failed"
 
+    if logger:
+        logger.info("mytelegram: pasting code into browser")
     if not _paste_code_into_mytelegram(adb=adb, serial=serial, code=code, logger=logger):
+        if logger:
+            logger.info("mytelegram: paste_back_failed")
         return False, None, "paste_back_failed"
 
+    if logger:
+        logger.info("mytelegram: login flow completed")
     return True, code, None
 
 

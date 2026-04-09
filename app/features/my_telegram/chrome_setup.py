@@ -27,6 +27,7 @@ def ensure_chrome_ready(*, adb: ADBClient, serial: str | None, logger=None) -> b
     if not _contains_onboarding(xml):
         return True
 
+    time.sleep(1.5)
     # Fixed first-click coordinates for onboarding "Use without an account"
     x, y = 550, 1595
     try:
