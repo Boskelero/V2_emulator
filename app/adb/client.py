@@ -116,14 +116,30 @@ class ADBClient:
         result = self._run(["version"])
         return (result.stdout or result.stderr or "").strip()
 
-    def shell(self, command: str, device: str | None = None) -> str:
+    def shell(
+        self,
+        command: str,
+        device: str | None = None,
+        *,
+        timeout: float | None = None,
+        return_proc: bool = False,
+    ):
         target = device or self.default_device
         args = ["-s", target, "shell", command] if target else ["shell", command]
-        result = self._run(args)
-        return result.stdout
+        result = self._run(args, timeout=timeout)
+        return result if return_proc else result.stdout
 
     # Internal helpers -------------------------------------------------
-    def _run(self, args: list[str]) -> subprocess.CompletedProcess:
+    def _run(self, args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
         cmd = [str(self.adb_path)] + args
         self.logger.debug("ADB cmd: %s", " ".join(cmd))
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+        # Explicit utf-8 with replacement to avoid Windows cp1252 decode errors on adb output
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout,
+        )

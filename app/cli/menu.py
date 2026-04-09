@@ -21,6 +21,7 @@ from app.features.telegram import (
     is_telegram_installed,
     load_telegram_config,
 )
+from app.features.browser import BrowserMenu
 from app.features.telegram.flow.controller import start_controller
 from app.features.my_telegram.cli import MyTelegramMenu
 from app.features.telegram.cli import TelegramMenu
@@ -61,6 +62,7 @@ class MainMenu:
             "4": self.emulator_tools_menu,
             "5": self.settings_menu,
             "6": self.run_diagnostics,
+            "11": self.browser_tools_menu,
             "10": self.telegram_tools_menu,
             "12": self.my_telegram_tools_menu,
             "13": self.fivesim_tools_menu,
@@ -96,6 +98,9 @@ class MainMenu:
 
     def telegram_tools_menu(self):
         TelegramMenu(self).show()
+
+    def browser_tools_menu(self):
+        BrowserMenu(self).show()
 
     def fivesim_tools_menu(self):
         FiveSimMenu(self).show()
@@ -248,6 +253,7 @@ class MainMenu:
         print("5) Settings")
         print("6) Diagnostics")
         print("10) Telegram tools")
+        print("11) Browser tools")
         print("12) MyTelegram tools")
         print("13) 5sim tools")
         print("14) Session tools")
