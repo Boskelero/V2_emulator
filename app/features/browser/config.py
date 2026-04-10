@@ -19,7 +19,6 @@ class BrowserConfig:
     first_run_tap: tuple[int, int] = (550, 1595)  # "Use without an account" button
     more_button_tap: tuple[int, int] = (875, 1800)  # "More" button
     turn_it_on_tap: tuple[int, int] = (850, 1800)  # "Turn it on" button
-    more_button_tap: tuple[int, int] = (875, 1800)  # "More" button
     approval_button_tap: tuple[int, int] = (650, 1800)  # "Approval" button
     launch_wait_seconds: float = 15.0  # wait after launch before tapping
     step_pause_seconds: float = 5.0  # delay between onboarding taps

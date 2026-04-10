@@ -97,6 +97,13 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
     print("Waiting for Chrome UI settle before taps...")
     time.sleep(cfg.launch_wait_seconds)
 
+    if _onboarding_ready_for_exit(adb, serial, logger, cfg, attempts=1):
+        print("Onboarding already complete; exiting setup.")
+        if logger:
+            logger.info("Onboarding already complete; exiting setup early")
+        print("Browser setup completed.")
+        return True
+
     tap_steps = [
         ("Use without an account", cfg.first_run_tap),
         ("More", cfg.more_button_tap),
@@ -105,6 +112,12 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
         ("Approval", cfg.approval_button_tap),
     ]
     for idx, (label, (x, y)) in enumerate(tap_steps, start=3):
+        if _onboarding_ready_for_exit(adb, serial, logger, cfg, attempts=1):
+            print("Onboarding detected before next tap; stopping tap sequence.")
+            if logger:
+                logger.info("Onboarding ready before tap '%s'; exiting setup", label)
+            print("Browser setup completed.")
+            return True
         _progress(idx, total_steps + 1, f"Tapping '{label}'")
         try:
             print(f"About to tap '{label}' at {x},{y} ...")
@@ -132,33 +145,66 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
             print(f"Tap failed ({label}): {exc}")
             return False
         time.sleep(cfg.step_pause_seconds)
+        if _onboarding_ready_for_exit(adb, serial, logger, cfg, attempts=1):
+            print(f"Onboarding completed after '{label}'; stopping further taps.")
+            if logger:
+                logger.info("Onboarding completed after tap '%s'; exiting setup", label)
+            print("Browser setup completed.")
+            return True
 
-    # Single post-sequence validation
-    state = _detect_onboarding_state(adb, serial, logger)
+    # Post-sequence confirmation window (no taps)
+    state = _confirm_onboarding_exit(adb, serial, logger, cfg)
     print(f"Post-sequence onboarding state: {state}")
     if logger:
         logger.info("Post-sequence onboarding state: %s", state)
-    if state != "normal":
-        print("Onboarding not confirmed; retrying full tap sequence once.")
-        for idx, (label, (x, y)) in enumerate(tap_steps, start=3):
-            _progress(idx, total_steps + 1, f"Retry tap '{label}'")
-            try:
-                print(f"[Retry] Tapping '{label}' at {x},{y} ...")
-                result = adb.shell(f"input tap {x} {y}", device=serial, timeout=5.0, return_proc=True)
-                print(f"[Retry] rc={result.returncode}")
-            except Exception as exc:
-                print(f"[Retry] Tap failed ({label}): {exc}")
-                if logger:
-                    logger.error("[Retry] Tap failed (%s): %s", label, exc)
-                return False
-            time.sleep(cfg.step_pause_seconds)
-        state = _detect_onboarding_state(adb, serial, logger)
-        print(f"Post-retry onboarding state: {state}")
+    if state == "normal":
+        print("Browser setup completed.")
+        return True
+
+    if state != "visible":
+        print("Onboarding state uncertain after confirmation; not retrying taps.")
         if logger:
-            logger.info("Post-retry onboarding state: %s", state)
-        if state != "normal":
-            print("Browser setup did not reach normal UI after retry.")
+            logger.info("Onboarding state uncertain after confirmation; skipping retries")
+        return False
+
+    _, retry_marker = _detect_onboarding_state(adb, serial, logger, return_marker=True)
+    retry_start = _retry_start_index(retry_marker)
+    print(f"Onboarding still visible after confirmation; retrying from '{tap_steps[retry_start][0]}'")
+    if logger:
+        logger.info(
+            "Retrying onboarding from step '%s' marker=%s", tap_steps[retry_start][0], retry_marker
+        )
+    for idx, (label, (x, y)) in enumerate(tap_steps[retry_start:], start=3 + retry_start):
+        if _onboarding_ready_for_exit(adb, serial, logger, cfg, attempts=1):
+            print("Onboarding detected before retry tap; stopping.")
+            if logger:
+                logger.info("Onboarding ready before retry tap '%s'; exiting setup", label)
+            print("Browser setup completed.")
+            return True
+        _progress(idx, total_steps + 1, f"Retry tap '{label}'")
+        try:
+            print(f"[Retry] Tapping '{label}' at {x},{y} ...")
+            result = adb.shell(f"input tap {x} {y}", device=serial, timeout=5.0, return_proc=True)
+            print(f"[Retry] rc={result.returncode}")
+        except Exception as exc:
+            print(f"[Retry] Tap failed ({label}): {exc}")
+            if logger:
+                logger.error("[Retry] Tap failed (%s): %s", label, exc)
             return False
+        time.sleep(cfg.step_pause_seconds)
+        if _onboarding_ready_for_exit(adb, serial, logger, cfg, attempts=1):
+            print(f"Onboarding completed after retry tap '{label}'.")
+            if logger:
+                logger.info("Onboarding completed after retry tap '%s'; exiting setup", label)
+            print("Browser setup completed.")
+            return True
+    state = _detect_onboarding_state(adb, serial, logger)
+    print(f"Post-retry onboarding state: {state}")
+    if logger:
+        logger.info("Post-retry onboarding state: %s", state)
+    if state != "normal":
+        print("Browser setup did not reach normal UI after retry.")
+        return False
 
     print("Browser setup completed.")
     return True
@@ -168,15 +214,53 @@ def _progress(step: int, total: int, msg: str) -> None:
     print(f"[{step}/{total}] {msg}")
 
 
-def _onboarding_ready_for_exit(adb, serial: str, logger, cfg: BrowserConfig) -> bool:
+def _confirm_onboarding_exit(adb, serial: str, logger, cfg: BrowserConfig, attempts: int = 3) -> str:
+    """
+    Short, no-tap confirmation window to allow Chrome to transition to normal UI.
+    Returns the last observed state ('normal', 'visible', or 'unknown').
+    """
+    pause = min(2.0, max(0.5, cfg.step_pause_seconds / 2))
+    last_state = "unknown"
+
+    for attempt in range(1, attempts + 1):
+        state = _detect_onboarding_state(adb, serial, logger)
+        last_state = state
+        print(f"Post-sequence confirmation state: {state} (attempt {attempt}/{attempts})")
+        if logger:
+            logger.info("Post-sequence confirmation state %s (attempt %s/%s)", state, attempt, attempts)
+        if state == "normal":
+            return "normal"
+        if attempt < attempts:
+            time.sleep(pause)
+    return last_state
+
+
+def _retry_start_index(marker: str | None) -> int:
+    """
+    Map detected onboarding marker to the most likely next tap step.
+    Defaults to the first step when unsure.
+    """
+    if not marker:
+        return 0
+    marker = marker.lower()
+    if "turn it on" in marker or "turn on sync" in marker:
+        return 2
+    if "more options" in marker or "more" in marker:
+        return 1
+    # welcome/accept/use without account and unknown fall back to first step
+    return 0
+
+
+def _onboarding_ready_for_exit(adb, serial: str, logger, cfg: BrowserConfig, attempts: int | None = None) -> bool:
     """
     Lightweight onboarding state with retries:
       - visible: onboarding markers found -> not ready
       - normal: chrome-specific normal markers found -> ready
       - unknown: retry a few times before deciding
     """
-    attempts = 3
+    attempts = attempts or 3
     pause = cfg.step_pause_seconds
+    single_check = attempts == 1
 
     for attempt in range(1, attempts + 1):
         state = _detect_onboarding_state(adb, serial, logger)
@@ -191,21 +275,32 @@ def _onboarding_ready_for_exit(adb, serial: str, logger, cfg: BrowserConfig) -> 
                 logger.info("Onboarding state normal (attempt %s/%s)", attempt, attempts)
             return True
         # unknown
+        if single_check:
+            print("Onboarding state: UI not ready yet (single check).")
+            if logger:
+                logger.info("Onboarding state unknown (single check)")
+            break
         print(f"Onboarding state: UI not ready yet, retrying... (attempt {attempt}/{attempts})")
         if logger:
             logger.info("Onboarding state unknown (attempt %s/%s)", attempt, attempts)
         time.sleep(pause)
 
     # After retries, treat unknown as not ready to avoid false early exit
-    print("Onboarding state still unknown after retries; continuing taps.")
-    if logger:
-        logger.info("Onboarding state unknown after retries; continuing taps")
+    if single_check:
+        print("Onboarding state still unknown after single check; continuing taps.")
+        if logger:
+            logger.info("Onboarding state unknown after single check; continuing taps")
+    else:
+        print("Onboarding state still unknown after retries; continuing taps.")
+        if logger:
+            logger.info("Onboarding state unknown after retries; continuing taps")
     return False
 
 
-def _detect_onboarding_state(adb, serial: str, logger=None) -> str:
+def _detect_onboarding_state(adb, serial: str, logger=None, return_marker: bool = False):
     """
     Returns one of: 'visible', 'normal', 'unknown'.
+    If return_marker=True, also returns the first matched marker string (or None).
     """
     try:
         print("Running onboarding check (uiautomator dump)...")
@@ -222,11 +317,11 @@ def _detect_onboarding_state(adb, serial: str, logger=None) -> str:
         if logger:
             logger.debug("Onboarding check timed out: %s", exc)
         print(f"Onboarding check timed out after {exc.timeout}s")
-        return "unknown"
+        return ("unknown", None) if return_marker else "unknown"
     except Exception as exc:
         if logger:
             logger.debug("Onboarding check failed; continuing taps: %s", exc)
-        return "unknown"
+        return ("unknown", None) if return_marker else "unknown"
 
     lower = xml.lower()
 
@@ -244,13 +339,33 @@ def _detect_onboarding_state(adb, serial: str, logger=None) -> str:
         "incognito",
         "bookmarks",
         "chrome://",
+        "articles for you",
+        "discover",
     ]
 
-    if any(marker in lower for marker in onboarding_markers):
-        return "visible"
-    if any(marker in lower for marker in normal_markers):
-        return "normal"
-    return "unknown"
+    onboarding_hits = [m for m in onboarding_markers if m in lower]
+    normal_hits = [m for m in normal_markers if m in lower]
+
+    if logger:
+        logger.debug(
+            "Onboarding detect markers: onboarding=%s normal=%s",
+            onboarding_hits,
+            normal_hits,
+        )
+
+    if normal_hits:
+        state = "normal"
+        matched_marker = normal_hits[0]
+    elif onboarding_hits:
+        state = "visible"
+        matched_marker = onboarding_hits[0]
+    else:
+        state = "unknown"
+        matched_marker = None
+
+    if return_marker:
+        return state, matched_marker
+    return state
 
 
 def _device_ready(adb, serial: str, logger=None) -> tuple[bool, str]:
