@@ -33,8 +33,8 @@ def browser_visit_controller(url: str, *, logger=None) -> bool:
     return browser_visit(url, logger=logger)
 
 
-def browser_close_tabs_controller(*, logger=None) -> bool:
-    return browser_close_tabs(logger=logger)
+def browser_close_tabs_controller(*, adb, serial: str | None, logger=None, config: BrowserConfig | None = None) -> bool:
+    return browser_close_tabs(adb=adb, serial=serial, logger=logger, config=config or load_browser_config())
 
 
 def browser_launch_diagnostic_controller(*, adb, serial: str | None, logger=None, config: BrowserConfig | None = None) -> bool:

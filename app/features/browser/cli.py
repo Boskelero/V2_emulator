@@ -40,7 +40,9 @@ class BrowserMenu:
                 url = input("Website URL [https://example.com]: ").strip() or "https://example.com"
                 browser_visit_controller(url, logger=self.logger)
             elif choice == "4":
-                browser_close_tabs_controller(logger=self.logger)
+                adb, serial = self._get_adb_and_serial()
+                if serial and adb:
+                    browser_close_tabs_controller(adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice in {"q", "quit", "back"}:
                 return
             else:
