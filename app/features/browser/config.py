@@ -22,6 +22,9 @@ class BrowserConfig:
     approval_button_tap: tuple[int, int] = (650, 1800)  # "Approval" button
     tab_switcher_tap: tuple[int, int] = (860, 150)  # Tab counter button (opens tab switcher)
     new_tab_tap: tuple[int, int] = (230, 165)  # "New tab" in tab switcher
+    address_bar_tap: tuple[int, int] = (500, 595)  # Search field on Chrome home/new-tab
+    google_read_more_tap: tuple[int, int] = (500, 1700)  # Google consent: Read more
+    google_accept_all_tap: tuple[int, int] = (500, 1500)  # Google consent: Accept all
     launch_wait_seconds: float = 15.0  # wait after launch before tapping
     step_pause_seconds: float = 5.0  # delay between onboarding taps
     config_source: Optional[Path] = None

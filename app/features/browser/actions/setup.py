@@ -101,8 +101,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
         print("Onboarding already complete; exiting setup.")
         if logger:
             logger.info("Onboarding already complete; exiting setup early")
-        print("Browser setup completed.")
-        return True
+        return _finish_setup(adb, serial, cfg, logger)
 
     tap_steps = [
         ("Use without an account", cfg.first_run_tap),
@@ -116,8 +115,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
             print("Onboarding detected before next tap; stopping tap sequence.")
             if logger:
                 logger.info("Onboarding ready before tap '%s'; exiting setup", label)
-            print("Browser setup completed.")
-            return True
+            return _finish_setup(adb, serial, cfg, logger)
         _progress(idx, total_steps + 1, f"Tapping '{label}'")
         try:
             print(f"About to tap '{label}' at {x},{y} ...")
@@ -149,8 +147,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
             print(f"Onboarding completed after '{label}'; stopping further taps.")
             if logger:
                 logger.info("Onboarding completed after tap '%s'; exiting setup", label)
-            print("Browser setup completed.")
-            return True
+            return _finish_setup(adb, serial, cfg, logger)
 
     # Post-sequence confirmation window (no taps)
     state = _confirm_onboarding_exit(adb, serial, logger, cfg)
@@ -158,8 +155,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
     if logger:
         logger.info("Post-sequence onboarding state: %s", state)
     if state == "normal":
-        print("Browser setup completed.")
-        return True
+        return _finish_setup(adb, serial, cfg, logger)
 
     if state != "visible":
         print("Onboarding state uncertain after confirmation; not retrying taps.")
@@ -179,8 +175,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
             print("Onboarding detected before retry tap; stopping.")
             if logger:
                 logger.info("Onboarding ready before retry tap '%s'; exiting setup", label)
-            print("Browser setup completed.")
-            return True
+                return _finish_setup(adb, serial, cfg, logger)
         _progress(idx, total_steps + 1, f"Retry tap '{label}'")
         try:
             print(f"[Retry] Tapping '{label}' at {x},{y} ...")
@@ -196,8 +191,7 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
             print(f"Onboarding completed after retry tap '{label}'.")
             if logger:
                 logger.info("Onboarding completed after retry tap '%s'; exiting setup", label)
-            print("Browser setup completed.")
-            return True
+            return _finish_setup(adb, serial, cfg, logger)
     state = _detect_onboarding_state(adb, serial, logger)
     print(f"Post-retry onboarding state: {state}")
     if logger:
@@ -206,12 +200,149 @@ def browser_setup(*, adb, serial: str | None, logger=None, config: BrowserConfig
         print("Browser setup did not reach normal UI after retry.")
         return False
 
-    print("Browser setup completed.")
-    return True
+    return _finish_setup(adb, serial, cfg, logger)
 
 
 def _progress(step: int, total: int, msg: str) -> None:
     print(f"[{step}/{total}] {msg}")
+
+
+def _finish_setup(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
+    nav_ok = _navigate_to_google(adb, serial, cfg, logger)
+    if not nav_ok:
+        print("Browser setup completed but google.com not confirmed.")
+        return False
+
+    consent_ok = _handle_google_consent(adb, serial, cfg, logger)
+    if consent_ok:
+        print("First time Setup done 100%")
+        return True
+
+    print("Google consent handling failed; setup incomplete.")
+    return False
+
+
+def _navigate_to_google(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
+    try:
+        print("Navigating to google.com via intent...")
+        intent_cmd = (
+            f'am start -a android.intent.action.VIEW -d https://google.com '
+            f'{cfg.browser_package}/{cfg.launch_activity}'
+        )
+        adb.shell(intent_cmd, device=serial, timeout=6.0, return_proc=True)
+        time.sleep(3.0)
+        if _confirm_google_loaded(adb, serial, logger):
+            print("Google page loaded (intent).")
+            if logger:
+                logger.info("google.com confirmed loaded via intent after setup")
+            return True
+        print("Intent navigation not confirmed; using tap/type fallback...")
+
+        x, y = cfg.address_bar_tap
+        print(f"Tapping search field at {x},{y}")
+        _tap_no_log(adb, serial, x, y)
+        time.sleep(0.6)
+        print("Typing URL...")
+        adb.shell('input text "google.com"', device=serial, timeout=4.0)
+        time.sleep(0.3)
+        print("Pressing Enter...")
+        adb.shell("input keyevent 66", device=serial, timeout=3.0)
+        time.sleep(3.0)
+        if _confirm_google_loaded(adb, serial, logger):
+            print("Google page loaded (fallback).")
+            if logger:
+                logger.info("google.com confirmed loaded via fallback after setup")
+            return True
+
+        print("google.com not confirmed after intent and fallback.")
+        if logger:
+            logger.warning("google.com not confirmed after intent and fallback")
+        return False
+    except Exception as exc:
+        print(f"Navigation to google.com failed: {exc}")
+        if logger:
+            logger.error("Navigation to google.com failed: %s", exc)
+        return False
+
+
+def _confirm_google_loaded(adb, serial: str, logger) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/browser_nav.xml", device=serial, timeout=6.0)
+        xml = adb.shell("cat /sdcard/browser_nav.xml", device=serial, timeout=4.0) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("google.com confirmation dump failed: %s", exc)
+        return False
+    lower = xml.lower()
+    url_markers = ["https://www.google.com", "http://www.google.com", "google.com/", "google.com"]
+    consent_base = ["before you continue to google"]
+    consent_actions = ["accept all", "reject all", "more options", "read more"]
+
+    url_hit = any(m in lower for m in url_markers)
+    consent_hit = any(b in lower for b in consent_base) and any(a in lower for a in consent_actions)
+
+    if url_hit:
+        if logger:
+            logger.info("google.com confirmed via URL marker")
+        return True
+    if consent_hit:
+        if logger:
+            logger.info("google.com confirmed via consent screen marker")
+        return True
+    return False
+
+
+def _handle_google_consent(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
+    try:
+        print("Handling Google consent popup...")
+        rx, ry = cfg.google_read_more_tap
+        ax, ay = cfg.google_accept_all_tap
+
+        print("Tapped Read more (1/2)")
+        if not _tap_strict(adb, serial, rx, ry, logger, "Read more (1/2)"):
+            return False
+        time.sleep(2.0)
+
+        print("Tapped Read more (2/2)")
+        if not _tap_strict(adb, serial, rx, ry, logger, "Read more (2/2)"):
+            return False
+        time.sleep(0.8)
+
+        print("Tapped Accept all")
+        if not _tap_strict(adb, serial, ax, ay, logger, "Accept all"):
+            return False
+        time.sleep(1.0)
+        return True
+    except Exception as exc:
+        print(f"Consent handling failed: {exc}")
+        if logger:
+            logger.error("Consent handling failed: %s", exc)
+        return False
+
+
+def _tap_no_log(adb, serial: str, x: int, y: int):
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial, timeout=5.0, return_proc=True)
+    except Exception:
+        pass
+
+
+def _tap_strict(adb, serial: str, x: int, y: int, logger, label: str) -> bool:
+    try:
+        result = adb.shell(f"input tap {x} {y}", device=serial, timeout=5.0, return_proc=True)
+        if result.returncode != 0:
+            print(f"{label} tap failed (rc={result.returncode})")
+            if logger:
+                logger.error("%s tap failed rc=%s stdout=%s stderr=%s", label, result.returncode, result.stdout.strip(), result.stderr.strip())
+            return False
+        if logger:
+            logger.info("%s at %s,%s rc=%s stdout=%s stderr=%s", label, x, y, result.returncode, result.stdout.strip(), result.stderr.strip())
+        return True
+    except Exception as exc:
+        print(f"{label} tap failed: {exc}")
+        if logger:
+            logger.error("%s tap failed: %s", label, exc)
+        return False
 
 
 def _confirm_onboarding_exit(adb, serial: str, logger, cfg: BrowserConfig, attempts: int = 3) -> str:
