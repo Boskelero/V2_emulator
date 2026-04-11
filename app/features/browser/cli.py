@@ -37,8 +37,10 @@ class BrowserMenu:
                 if serial and adb:
                     browser_search_controller(query, adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "3":
-                url = input("Website URL [https://example.com]: ").strip() or "https://example.com"
-                browser_visit_controller(url, logger=self.logger)
+                adb, serial = self._get_adb_and_serial()
+                url = input("Website URL [random curated if empty]: ").strip()
+                if serial and adb:
+                    browser_visit_controller(url, adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "4":
                 adb, serial = self._get_adb_and_serial()
                 if serial and adb:

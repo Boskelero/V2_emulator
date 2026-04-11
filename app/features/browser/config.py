@@ -26,7 +26,6 @@ class BrowserConfig:
     google_read_more_tap: tuple[int, int] = (500, 1700)  # Google consent: Read more
     google_accept_all_tap: tuple[int, int] = (500, 1500)  # Google consent: Accept all
     search_field_tap: tuple[int, int] = (300, 860)  # Google search input on home/results
-    search_keywords: tuple[str, ...] = ("openai", "python tutorial", "latest tech news", "best restaurants", "weather today")
     launch_wait_seconds: float = 15.0  # wait after launch before tapping
     step_pause_seconds: float = 5.0  # delay between onboarding taps
     config_source: Optional[Path] = None

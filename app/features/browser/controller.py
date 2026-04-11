@@ -29,8 +29,15 @@ def browser_search_controller(
     return browser_search(query=query, adb=adb, serial=serial, logger=logger, config=config or load_browser_config())
 
 
-def browser_visit_controller(url: str, *, logger=None) -> bool:
-    return browser_visit(url, logger=logger)
+def browser_visit_controller(
+    url: str,
+    *,
+    adb,
+    serial: str | None,
+    logger=None,
+    config: BrowserConfig | None = None,
+) -> bool:
+    return browser_visit(url, adb=adb, serial=serial, logger=logger, config=config or load_browser_config())
 
 
 def browser_close_tabs_controller(*, adb, serial: str | None, logger=None, config: BrowserConfig | None = None) -> bool:

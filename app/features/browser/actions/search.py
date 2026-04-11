@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import random
 import re
 import time
 from typing import Optional
@@ -9,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from app.features.browser.config import BrowserConfig, load_browser_config
 from app.features.browser.actions.setup import _handle_google_consent
+from app.features.browser.actions.data_loader import _get_random_search_term
 
 
 def browser_search(
@@ -24,7 +24,7 @@ def browser_search(
         print("No ADB device available; cannot run search.")
         return False
 
-    q = query or _choose_random_keyword(cfg)
+    q = query or _get_random_search_term(logger)
     if logger:
         logger.info("browser_search starting query=%s", q)
     print(f"Starting Google search for: {q}")
@@ -362,10 +362,6 @@ def _dump_ui(adb, serial: str, logger) -> str:
         if logger:
             logger.debug("UI dump failed: %s", exc)
         return ""
-
-
-def _choose_random_keyword(cfg: BrowserConfig) -> str:
-    return random.choice(cfg.search_keywords)
 
 
 def _confirm_google_loaded(adb, serial: str, logger) -> bool:
