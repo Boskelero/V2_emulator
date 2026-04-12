@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
-from app.features.fivesim.storage import load_current_account_record, update_account_record
+from app.features.fivesim.storage import load_current_account_record
 from app.features.my_telegram.login_page import open_and_submit_phone
+from app.features.my_telegram.api_form import api_form_stub
 from app.features.telegram.flow.mytelegram_code import fetch_login_code_from_telegram
-from app.features.my_telegram.http_fallback import run_http_fallback
 
 
 def _resolve_installed_pkg(*, adb, serial: str, logger=None) -> str:
@@ -77,5 +75,15 @@ def start_my_telegram_flow(*, backend=None, instance_name=None, adb=None, serial
         return False
 
     print(f"my.telegram login complete. Code: {code}")
+
+    if logger:
+        logger.info("mytelegram_api_form_started")
+    api_ok, api_reason = api_form_stub(adb=adb, serial=serial, logger=logger)
+    if not api_ok:
+        if logger:
+            logger.info("my.telegram api form failed (reason=%s)", api_reason)
+        return False
+    if logger:
+        logger.info("mytelegram_api_saved")
     return True
 

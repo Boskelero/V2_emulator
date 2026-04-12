@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from app.features.my_telegram.chrome_setup import ensure_chrome_ready
 
@@ -59,6 +60,7 @@ def wait_for_confirmation_code_message(*, adb, serial, timeout: int = 80, interv
         if matched_confirm or matched_field:
             if logger:
                 logger.info("my.telegram classified=confirmation via %s", matched_confirm or matched_field)
+                logger.info("mytelegram_confirmation_page_detected marker=%s", matched_confirm or matched_field)
             return True, None
 
         time.sleep(interval)
@@ -94,18 +96,38 @@ def open_and_submit_phone(url: str, phone_number: str | None, *, adb, serial, lo
 
     if not phone_number:
         return False, "no_phone"
+    raw_phone = str(phone_number).strip()
+    normalized_digits = _normalize_phone_digits(raw_phone)
+    if not normalized_digits:
+        if logger:
+            logger.info("my.telegram phone input invalid raw=%s", raw_phone)
+        return False, "invalid_phone"
+    if logger:
+        logger.info(
+            "my.telegram phone input raw=%s normalized_digits=%s",
+            raw_phone,
+            normalized_digits,
+        )
+        logger.info("mytelegram_phone_submit_started")
 
-    # Focus phone field, clear, type, submit.
-    for tap in ("540 420", "520 520"):
-        adb.shell(f"input tap {tap}", device=serial)
-        time.sleep(0.2)
-    adb.shell("input keyevent 61", device=serial)  # TAB forward
-    time.sleep(0.2)
-    for _ in range(20):
-        adb.shell("input keyevent 67", device=serial)
-    time.sleep(0.2)
-    adb.shell(f"input text {phone_number}", device=serial)
-    time.sleep(0.4)
+    input_method, typed_ok = _enter_phone_best_effort(
+        adb=adb,
+        serial=serial,
+        digits=normalized_digits,
+        logger=logger,
+    )
+    if logger:
+        logger.info(
+            "my.telegram phone input verification_before_submit method=%s verified=%s",
+            input_method,
+            typed_ok,
+        )
+        logger.info(
+            "mytelegram_phone_submit_attempted attempt=%s method=%s verified=%s",
+            1,
+            input_method,
+            typed_ok,
+        )
     adb.shell("input keyevent 66", device=serial)  # submit/enter
     time.sleep(1.0)
 
@@ -120,16 +142,24 @@ def open_and_submit_phone(url: str, phone_number: str | None, *, adb, serial, lo
         if logger:
             logger.info("my.telegram confirmation not detected, retrying phone submit once (reason=%s)", reason)
         # one retry
-        for tap in ("540 420", "520 520"):
-            adb.shell(f"input tap {tap}", device=serial)
-            time.sleep(0.2)
-        adb.shell("input keyevent 61", device=serial)
-        time.sleep(0.2)
-        for _ in range(20):
-            adb.shell("input keyevent 67", device=serial)
-        time.sleep(0.2)
-        adb.shell(f"input text {phone_number}", device=serial)
-        time.sleep(0.4)
+        retry_method, retry_verified = _enter_phone_best_effort(
+            adb=adb,
+            serial=serial,
+            digits=normalized_digits,
+            logger=logger,
+        )
+        if logger:
+            logger.info(
+                "my.telegram phone input retry verification_before_submit method=%s verified=%s",
+                retry_method,
+                retry_verified,
+            )
+            logger.info(
+                "mytelegram_phone_submit_attempted attempt=%s method=%s verified=%s",
+                2,
+                retry_method,
+                retry_verified,
+            )
         adb.shell("input keyevent 66", device=serial)
         time.sleep(1.0)
         ok, reason = wait_for_confirmation_code_message(adb=adb, serial=serial, logger=logger)
@@ -145,6 +175,88 @@ def _match_any(text: str, phrases: list[str]) -> str | None:
         if p.lower() in t_low:
             return p
     return None
+
+
+def _normalize_phone_digits(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return "".join(ch for ch in raw if ch.isdigit())
+
+
+def _focus_and_clear_mytelegram_phone_field(*, adb, serial) -> None:
+    for tap in ("540 420", "520 520"):
+        adb.shell(f"input tap {tap}", device=serial)
+        time.sleep(0.2)
+    adb.shell("input keyevent 61", device=serial)  # TAB forward
+    time.sleep(0.2)
+    for _ in range(20):
+        adb.shell("input keyevent 67", device=serial)
+    time.sleep(0.2)
+
+
+def _enter_phone_with_verification(*, adb, serial, digits: str, logger=None, slow: bool = False) -> bool:
+    _focus_and_clear_mytelegram_phone_field(adb=adb, serial=serial)
+    if slow:
+        for ch in digits:
+            adb.shell(f"input text {ch}", device=serial)
+            time.sleep(0.09)
+    else:
+        adb.shell(f"input text {digits}", device=serial)
+    time.sleep(0.5)
+    verified = _verify_phone_digits_visible(adb=adb, serial=serial, digits=digits, logger=logger)
+    if logger:
+        logger.info(
+            "my.telegram phone input method=%s verify_result=%s",
+            "digit_by_digit" if slow else "direct",
+            verified,
+        )
+    return verified
+
+
+def _verify_phone_digits_visible(*, adb, serial, digits: str, logger=None) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/mt_phone_verify.xml", device=serial)
+        xml = adb.shell("cat /sdcard/mt_phone_verify.xml", device=serial) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("my.telegram phone verification dump failed: %s", exc)
+        return False
+
+    xml_digits = re.sub(r"\D", "", xml)
+    tails = _build_digit_tails(digits)
+    matched_tail = next((tail for tail in tails if tail and tail in xml_digits), None)
+    if logger:
+        logger.info(
+            "my.telegram phone verification tails=%s matched_tail=%s",
+            tails,
+            matched_tail or "none",
+        )
+    return matched_tail is not None
+
+
+def _build_digit_tails(digits: str) -> list[str]:
+    lengths = [8, 7, 6]
+    out: list[str] = []
+    for ln in lengths:
+        if len(digits) >= ln:
+            tail = digits[-ln:]
+            if tail not in out:
+                out.append(tail)
+    return out
+
+
+def _enter_phone_best_effort(*, adb, serial, digits: str, logger=None) -> tuple[str, bool]:
+    """
+    Enter phone digits for my.telegram.
+    Verification is advisory (logging) and does not block submit.
+    """
+    verified_direct = _enter_phone_with_verification(adb=adb, serial=serial, digits=digits, logger=logger, slow=False)
+    if verified_direct:
+        return "direct_digits", True
+
+    # Retry once with slower typing for flaky keyboards, but still do not hard-block.
+    verified_slow = _enter_phone_with_verification(adb=adb, serial=serial, digits=digits, logger=logger, slow=True)
+    return "digit_by_digit_fallback", verified_slow
 
 
 def _store_confirmation_code(phone_key: str, code: str) -> None:

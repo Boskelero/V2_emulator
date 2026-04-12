@@ -6,6 +6,8 @@ from app.features.telegram import (
     launch_telegram,
     load_telegram_config,
 )
+from app.features.telegram.actions.two_step_verification import enable_two_step_verification
+from app.features.fivesim.storage import load_current_account_record
 from app.features.telegram.flow.controller import start_controller
 
 
@@ -19,6 +21,7 @@ class TelegramMenu:
             print("1) Install/open Telegram [requires proxy ready]")
             print("2) Clear all chats")
             print("3) Edit profile name")
+            print("4) Enable Two-Step Verification")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -27,6 +30,8 @@ class TelegramMenu:
                 print("[i] Clear chats is not implemented yet.")
             elif choice == "3":
                 print("[i] Edit profile name is not implemented yet.")
+            elif choice == "4":
+                self.enable_two_step()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -71,3 +76,53 @@ class TelegramMenu:
         else:
             print(f"Telegram failed: {err or 'unknown error'}.")
         return success
+
+    def enable_two_step(self):
+        backend = self.parent.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("LDPlayer backend unavailable.")
+            return False
+
+        instance_name = self.parent.config.ldplayer.default_instance
+        if not instance_name:
+            print("ERROR: No LDPlayer instance configured.")
+            return False
+
+        tg_logger = self.parent.logger.getChild("telegram").getChild("two_step")
+        tg_cfg = load_telegram_config()
+
+        serial = self.parent._get_any_serial(backend) or self.parent._ensure_ldplayer_serial(backend, instance_name)
+        if not serial:
+            print("ERROR: No ADB device available.")
+            return False
+
+        if not is_telegram_installed(backend=backend, serial=serial, config=tg_cfg, logger=tg_logger):
+            print("Telegram is not installed. Run option 1 first.")
+            return False
+
+        try:
+            launch_telegram(
+                backend=backend,
+                instance_name=instance_name,
+                config=tg_cfg,
+                serial=serial,
+                logger=tg_logger,
+            )
+        except Exception as exc:
+            tg_logger.debug("telegram launch before 2FA failed: %s", exc)
+
+        serial = getattr(backend, "last_started_serial", None) or self.parent._get_any_serial(backend) or serial
+        account = load_current_account_record() or {}
+        phone_key = account.get("phone_key")
+
+        ok, reason = enable_two_step_verification(
+            adb=backend.adb,
+            serial=serial,
+            logger=tg_logger,
+            phone_key=phone_key,
+        )
+        if ok:
+            print("Telegram Two-Step Verification enabled successfully.")
+        else:
+            print(f"Telegram Two-Step Verification failed: {reason or 'unknown error'}.")
+        return ok

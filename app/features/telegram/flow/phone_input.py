@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from app.adb.client import ADBClient
 from app.features.fivesim import (
@@ -7,6 +8,7 @@ from app.features.fivesim import (
     load_fivesim_config,
     create_account_record,
     upsert_order,
+    update_account_record,
 )
 from app.features.telegram.config import load_telegram_config
 from app.jobs.service import load_current_job_record
@@ -54,26 +56,72 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         partial_reason=None,
         final_status=None,
     )
-    phone_key = num.phone_number.lstrip("+")
+    raw_number = (num.phone_number or "").strip()
+    normalized_digits = _normalize_phone_digits(raw_number)
+    phone_key = normalized_digits
+    if not normalized_digits:
+        if logger:
+            logger.error("telegram_phone_input invalid number: raw=%s", raw_number)
+        return False, "invalid_phone_number", None, None
+    if logger:
+        logger.info(
+            "telegram_phone_input raw_bought_number=%s normalized_digits=%s",
+            raw_number,
+            normalized_digits,
+        )
     upsert_order(
         num  # type: ignore[arg-type]
     )  # structural compat: FiveSimNumber shares needed fields
     print(f"5sim number: {num.phone_number}")
     print(f"Account record created: {record_path}")
+    try:
+        update_account_record(
+            phone_key,
+            {
+                "status": "TG_APP_OPENED",
+                "state": "TG_APP_OPENED",
+                "telegram": {
+                    "app_opened": True,
+                    "phone_entered": False,
+                    "code_requested": False,
+                    "code_received": False,
+                    "logged_in": False,
+                },
+            },
+        )
+    except Exception:
+        pass
 
  
 
 
     # Set Phone number
     enter_number = adb.shell("input tap 550 970", device=serial)
-    time.sleep(0.8)  # Wait for focus
-    adb.shell("input keyevent 123", device=serial)  # move end
-    for _ in range(16):
-        adb.shell("input keyevent 67", device=serial)  # backspace
-    time.sleep(0.2)
-    number = num.phone_number
-    if number:
-        adb.shell(f"input text {number}", device=serial)
+    input_method = "direct_digits"
+    verify_ok = _enter_phone_digits(
+        adb=adb,
+        serial=serial,
+        digits=normalized_digits,
+        logger=logger,
+        slow=False,
+    )
+    if not verify_ok:
+        input_method = "digit_by_digit_fallback"
+        verify_ok = _enter_phone_digits(
+            adb=adb,
+            serial=serial,
+            digits=normalized_digits,
+            logger=logger,
+            slow=True,
+        )
+    if logger:
+        logger.info(
+            "telegram_phone_input verification_before_submit method=%s verified=%s",
+            input_method,
+            verify_ok,
+        )
+    if not verify_ok:
+        return False, "phone_input_not_verified", None, None
 
     time.sleep(0.6)  # let keyboard settle
     submit_number = adb.shell("input tap 950 1100", device=serial)  # blue arrow
@@ -103,9 +151,27 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
     time.sleep(1.5)
 
     #Submitted waiting for response from Telegram now....
+    try:
+        update_account_record(
+            phone_key,
+            {
+                "status": "TG_CODE_REQUESTED",
+                "state": "TG_CODE_REQUESTED",
+                "telegram": {
+                    "app_opened": True,
+                    "phone_entered": True,
+                    "code_requested": True,
+                    "code_received": False,
+                    "logged_in": False,
+                },
+            },
+        )
+    except Exception:
+        pass
 
     if logger:
-        logger.info("Entering phone number tap (550,970) -> %s", (number or "").strip())
+        logger.info("Entering phone number tap (550,970) -> %s", (normalized_digits or "").strip())
+        logger.info("Phone input method used -> %s", input_method)
         logger.info("Submitting phone number tap (950,1100) -> %s", (submit_number or "").strip())
         logger.info("Approving number tap (900,859) -> %s", (is_this_correct_number or "").strip())
         logger.info("Approving call logs tap (850,1350) -> %s", (pls_allow_read_call_logs or "").strip())
@@ -126,6 +192,71 @@ def _still_on_phone_screen(adb: ADBClient, serial: str | None, logger=None) -> b
         if logger:
             logger.debug("phone screen detect failed: %s", exc)
         return False
+
+
+def _normalize_phone_digits(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return "".join(ch for ch in raw if ch.isdigit())
+
+
+def _focus_and_clear_phone_field(adb: ADBClient, serial: str) -> None:
+    adb.shell("input tap 550 970", device=serial)
+    time.sleep(0.8)
+    adb.shell("input keyevent 123", device=serial)  # MOVE_END
+    for _ in range(20):
+        adb.shell("input keyevent 67", device=serial)  # DEL
+    time.sleep(0.2)
+
+
+def _enter_phone_digits(*, adb: ADBClient, serial: str, digits: str, logger=None, slow: bool = False) -> bool:
+    _focus_and_clear_phone_field(adb, serial)
+    if slow:
+        for ch in digits:
+            adb.shell(f"input text {ch}", device=serial)
+            time.sleep(0.09)
+    else:
+        adb.shell(f"input text {digits}", device=serial)
+    time.sleep(0.5)
+    verified = _verify_phone_digits_visible(adb=adb, serial=serial, digits=digits, logger=logger)
+    if logger:
+        logger.info(
+            "telegram_phone_input method=%s verify_result=%s",
+            "digit_by_digit" if slow else "direct",
+            verified,
+        )
+    return verified
+
+
+def _verify_phone_digits_visible(*, adb: ADBClient, serial: str, digits: str, logger=None) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_phone_verify.xml", device=serial)
+        xml = adb.shell("cat /sdcard/tg_phone_verify.xml", device=serial) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("telegram_phone_input verification dump failed: %s", exc)
+        return False
+    xml_digits = re.sub(r"\D", "", xml)
+    tails = _build_digit_tails(digits)
+    matched_tail = next((tail for tail in tails if tail and tail in xml_digits), None)
+    if logger:
+        logger.info(
+            "telegram_phone_input verification tails=%s matched_tail=%s",
+            tails,
+            matched_tail or "none",
+        )
+    return matched_tail is not None
+
+
+def _build_digit_tails(digits: str) -> list[str]:
+    lengths = [8, 7, 6]
+    out: list[str] = []
+    for ln in lengths:
+        if len(digits) >= ln:
+            tail = digits[-ln:]
+            if tail not in out:
+                out.append(tail)
+    return out
 
 
 def _short_error(exc: Exception) -> str:

@@ -26,10 +26,13 @@ class JobService:
         *,
         target_count: int = 1,
         session_type: str = "pyrogram",
+        make_current: bool = True,
     ) -> Job:
         job = Job(name=name, target_count=target_count, session_type=session_type)
         self.jobs[job.id] = job
         self._save_jobs()
+        if make_current:
+            self.set_current_job(job.id)
         self.logger.info("Created job %s", job.id)
         return job
 

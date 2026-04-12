@@ -17,6 +17,7 @@ from app.features.fivesim.storage import (
     ACCOUNTS_FAILED_DIR,
 )
 from app.features.sockstun.config import load_sockstun_config
+from app.features.telegram.config import load_telegram_config
 from pathlib import Path
 
 
@@ -25,7 +26,8 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
     Poll Telegram UI after phone submission.
     Success only when the real SMS code screen is detected.
     Fail fast on email prompt.
-    Handle intermediate "tap to get code via SMS" by tapping once, then continue polling.
+    Handle intermediate "tap to get code via SMS" by tapping once, then
+    immediately switching to dedicated SMS polling phase.
     """
     if not serial:
         return False, "No ADB serial provided"
@@ -124,38 +126,49 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                     sms_request_tapped = True
                     update_account_record(
                         phone_key,
-                        {"status": "SMS_REQUESTED", "telegram": {"code_requested": True}},
+                        {
+                            "status": "TG_CODE_REQUESTED",
+                            "state": "TG_CODE_REQUESTED",
+                            "telegram": {"phone_entered": True, "code_requested": True, "sms_code_phase": True},
+                        },
                     )
                     if logger:
                         logger.info("action=tap_sms_request")
                 except Exception as exc:
                     if logger:
                         logger.warning("action=tap_sms_request_failed: %s", exc)
-                time.sleep(2.0)
-                continue
+                time.sleep(1.5)
+                if logger:
+                    logger.info("entered_sms_code_phase phone_key=%s", phone_key)
+                # Move immediately to dedicated 5sim polling + code insertion phase.
+                return True, "sms_request"
 
             matched_code = _match_any(xml, sms_success_keys)
             if matched_code:
                 update_account_record(
                     phone_key,
-                    {"status": "CODE_WAITING", "telegram": {"code_requested": True}},
+                    {
+                        "status": "TG_CODE_REQUESTED",
+                        "state": "TG_CODE_REQUESTED",
+                        "telegram": {"phone_entered": True, "code_requested": True},
+                    },
                 )
                 if logger:
                     logger.info("classified_next_page=code_waiting via %s", matched_code)
-                return True, None
+                return True, "code_waiting"
 
         except Exception as exc:
             if logger:
                 logger.debug("code prompt check failed: %s", exc)
         time.sleep(interval)
 
-    _fail_and_move(
+    update_account_record(
         phone_key,
-        "code_prompt_timeout",
-        adb=adb,
-        serial=serial,
-        logger=logger,
-        uninstall=True,
+        {
+            "status": "TG_CODE_WAIT_TIMEOUT",
+            "state": "TG_CODE_WAIT_TIMEOUT",
+            "telegram": {"phone_entered": True, "code_requested": True},
+        },
     )
     if logger:
         logger.info("classified_next_page=code_prompt_timeout")
@@ -332,27 +345,97 @@ def enter_sms_code_from_fivesim(
     phone_key: str,
     order_id: str | None,
     logger=None,
-    timeout: int = 100,
-    interval: float = 5.0,
+    timeout: int = 110,
+    interval: float = 4.0,
 ) -> tuple[bool, str | None]:
     """
-    Poll 5sim for SMS, paste code into Telegram code field, and finish the order.
+    Dedicated SMS code phase:
+      1) Resolve active account/order context
+      2) Poll 5sim until code arrives or timeout
+      3) Bring Telegram foreground and insert code
     """
     if not serial:
         return False, "No ADB serial provided"
-    if not order_id:
-        return False, "Missing order id"
+
+    resolved_phone_key, resolved_order_id = _resolve_sms_phase_context(
+        phone_key=phone_key,
+        order_id=order_id,
+        logger=logger,
+    )
+    if logger:
+        logger.info(
+            "entered_sms_code_phase phone_key=%s order_id=%s timeout=%ss interval=%.1fs",
+            resolved_phone_key,
+            resolved_order_id,
+            timeout,
+            interval,
+        )
+
+    if not resolved_phone_key:
+        return False, "sms_code_phase_missing_phone"
+    if not resolved_order_id:
+        _fail_and_move(
+            resolved_phone_key,
+            "sms_code_phase_missing_order",
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            uninstall=True,
+        )
+        return False, "sms_code_phase_missing_order"
+
+    phone_key = resolved_phone_key
+    order_id = resolved_order_id
 
     svc = FiveSimService(load_fivesim_config())
+    update_account_record(
+        phone_key,
+        {
+            "status": "TG_CODE_REQUESTED",
+            "state": "TG_CODE_REQUESTED",
+            "telegram": {"phone_entered": True, "code_requested": True, "sms_code_phase": True},
+        },
+    )
+
     # If JSON already has sms_code, try it immediately.
     existing_code = _load_sms_code(phone_key)
     if existing_code:
-        ok = _enter_and_verify_code(adb, serial, existing_code, phone_key=phone_key, logger=logger)
+        if logger:
+            logger.info("sms_code_phase_existing_code_found code=%s", existing_code)
+        update_account_record(
+            phone_key,
+            {
+                "status": "TG_CODE_RECEIVED",
+                "state": "TG_CODE_RECEIVED",
+                "sms_code": existing_code,
+                "telegram": {"phone_entered": True, "code_requested": True, "code_received": True},
+            },
+        )
+        ok = _submit_sms_code_best_effort(
+            adb=adb,
+            serial=serial,
+            code=existing_code,
+            phone_key=phone_key,
+            logger=logger,
+        )
         if ok:
             update_account_record(
                 phone_key,
-                {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": existing_code},
+                {
+                    "status": "TG_LOGGED_IN",
+                    "state": "TG_LOGGED_IN",
+                    "telegram": {
+                        "phone_entered": True,
+                        "code_requested": True,
+                        "code_received": True,
+                        "code_submitted": True,
+                        "logged_in": True,
+                    },
+                    "sms_code": existing_code,
+                },
             )
+            if logger:
+                logger.info("sms_code_phase_code_inserted source=existing_json code=%s", existing_code)
             return True, None
         _fail_and_move(
             phone_key,
@@ -366,26 +449,92 @@ def enter_sms_code_from_fivesim(
 
     end = time.time() + timeout
     last_status = None
+    poll_attempt = 0
 
     while time.time() < end:
+        poll_attempt += 1
+        elapsed = int(timeout - max(0.0, end - time.time()))
+        if logger:
+            logger.info(
+                "sms_code_phase_poll attempt=%s elapsed=%ss phone_key=%s order_id=%s",
+                poll_attempt,
+                elapsed,
+                phone_key,
+                order_id,
+            )
         try:
             order = svc.check_order(order_id)
         except Exception as exc:
             last_status = str(exc)
             if logger:
-                logger.debug("check_order failed: %s", exc)
+                logger.warning(
+                    "sms_code_phase_5sim_poll_error attempt=%s order_id=%s error=%s",
+                    poll_attempt,
+                    order_id,
+                    exc,
+                )
             time.sleep(interval)
             continue
 
         update_order_status(order_id, status=order.status, sms=order.sms)
+        sms_count = len(order.sms or [])
+        if logger:
+            logger.info(
+                "sms_code_phase_5sim_status attempt=%s order_id=%s status=%s sms_count=%s",
+                poll_attempt,
+                order_id,
+                order.status,
+                sms_count,
+            )
+
         code = _extract_code(order.sms)
         if code:
-            if _enter_and_verify_code(adb, serial, code, phone_key=phone_key, logger=logger):
+            if logger:
+                logger.info(
+                    "sms_code_phase_sms_found attempt=%s order_id=%s parsed_code=%s",
+                    poll_attempt,
+                    order_id,
+                    code,
+                )
+            update_account_record(
+                phone_key,
+                {
+                    "status": "TG_CODE_RECEIVED",
+                    "state": "TG_CODE_RECEIVED",
+                    "sms_code": code,
+                    "telegram": {"phone_entered": True, "code_requested": True, "code_received": True},
+                },
+            )
+            if _submit_sms_code_best_effort(
+                adb=adb,
+                serial=serial,
+                code=code,
+                phone_key=phone_key,
+                logger=logger,
+            ):
                 update_account_record(
                     phone_key,
-                    {"status": "CODE_RECEIVED", "telegram": {"code_received": True}, "sms_code": code},
+                    {
+                        "status": "TG_LOGGED_IN",
+                        "state": "TG_LOGGED_IN",
+                        "telegram": {
+                            "phone_entered": True,
+                            "code_requested": True,
+                            "code_received": True,
+                            "code_submitted": True,
+                            "logged_in": True,
+                        },
+                        "sms_code": code,
+                    },
                 )
                 update_order_status(order_id, status="CODE_RECEIVED", code=code, sms=order.sms)
+                if logger:
+                    logger.info(
+                        "sms_code_phase_code_inserted attempt=%s order_id=%s code=%s",
+                        poll_attempt,
+                        order_id,
+                        code,
+                    )
                 try:
                     svc.finish_order(order_id)
                 except Exception:
@@ -403,14 +552,168 @@ def enter_sms_code_from_fivesim(
 
         status_upper = (order.status or "").upper()
         if status_upper in {"CANCELED", "CANCELLED", "BANNED"}:
-            return False, f"Order {status_upper.lower()}"
+            reason = f"sms_order_{status_upper.lower()}"
+            _fail_and_move(phone_key, reason, adb=adb, serial=serial, logger=logger, uninstall=True)
+            return False, reason
 
         last_status = order.status
+        if logger:
+            logger.info(
+                "sms_code_phase_no_sms_yet attempt=%s order_id=%s status=%s",
+                poll_attempt,
+                order_id,
+                order.status,
+            )
         time.sleep(interval)
 
-    reason = "sms_timeout_received" if (last_status or "").strip().upper() == "RECEIVED" else "sms_timeout"
+    reason = "sms_code_not_received" if (last_status or "").strip().upper() == "RECEIVED" else "sms_code_phase_timeout"
     _fail_and_move(phone_key, reason, adb=adb, serial=serial, logger=logger, uninstall=True)
-    return False, f"SMS timeout ({last_status or 'no sms'})"
+    return False, reason
+
+
+def _resolve_sms_phase_context(*, phone_key: str | None, order_id: str | None, logger=None) -> tuple[str | None, str | None]:
+    resolved_phone = (phone_key or "").strip() or None
+    provided_order = _normalize_order_id(order_id)
+
+    order_from_phone = _load_order_id_from_phone_record(resolved_phone)
+
+    current = load_current_account_record() or {}
+    current_phone = (current.get("phone_key") or "").strip() or None
+    current_order = _normalize_order_id(current.get("order_id"))
+
+    if not resolved_phone and current_phone:
+        resolved_phone = current_phone
+
+    resolved_order = order_from_phone or provided_order or current_order
+
+    if (
+        resolved_phone
+        and current_phone
+        and current_phone == resolved_phone
+        and current_order
+        and resolved_order != current_order
+    ):
+        if logger:
+            logger.warning(
+                "sms_code_phase_order_mismatch phone_key=%s using_current_order_id=%s instead_of=%s",
+                resolved_phone,
+                current_order,
+                resolved_order,
+            )
+        resolved_order = current_order
+
+    if logger:
+        logger.info(
+            "sms_code_phase_context phone_key=%s provided_order_id=%s account_order_id=%s current_order_id=%s resolved_order_id=%s",
+            resolved_phone,
+            order_id,
+            order_from_phone,
+            current_order,
+            resolved_order,
+        )
+
+    return resolved_phone, resolved_order
+
+
+def _normalize_order_id(order_id: str | None) -> str | None:
+    if order_id is None:
+        return None
+    raw = str(order_id).strip()
+    if not raw or raw.lower() in {"unknown-order", "none", "null"}:
+        return None
+    return raw
+
+
+def _load_order_id_from_phone_record(phone_key: str | None) -> str | None:
+    if not phone_key:
+        return None
+    import json
+
+    for base in (ACCOUNTS_ACTIVE_DIR, ACCOUNTS_FAILED_DIR):
+        path = Path(base) / f"{phone_key}.json"
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+            order_id = _normalize_order_id(data.get("order_id"))
+            if order_id:
+                return order_id
+        except Exception:
+            continue
+    return None
+
+
+def _submit_sms_code_best_effort(
+    *,
+    adb: ADBClient,
+    serial: str,
+    code: str,
+    phone_key: str,
+    logger=None,
+) -> bool:
+    foreground_ok = _ensure_telegram_foreground_for_sms(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+    if logger:
+        logger.info(
+            "sms_code_phase_prepare_input phone_key=%s telegram_foreground=%s",
+            phone_key,
+            foreground_ok,
+        )
+    update_account_record(
+        phone_key,
+        {
+            "status": "TG_CODE_SUBMITTED",
+            "state": "TG_CODE_SUBMITTED",
+            "telegram": {"phone_entered": True, "code_requested": True, "code_submitted": True},
+        },
+    )
+    # Even if foreground detection is weak, still attempt focus+type on likely code field.
+    return _enter_and_verify_code(adb, serial, code, phone_key=phone_key, logger=logger)
+
+
+def _ensure_telegram_foreground_for_sms(*, adb: ADBClient, serial: str, phone_key: str | None, logger=None) -> bool:
+    cfg = load_telegram_config()
+    package = _resolve_telegram_package(phone_key, cfg.package)
+    launcher = cfg.launcher_activity or f"{package}/.DefaultIcon"
+
+    if _is_package_visible_in_dump(adb=adb, serial=serial, package=package):
+        return True
+
+    try:
+        adb.shell(f"am start -W -n {launcher}", device=serial)
+        if logger:
+            logger.info("sms_code_phase_foreground am_start package=%s launcher=%s", package, launcher)
+    except Exception as exc:
+        if logger:
+            logger.debug("sms_code_phase_foreground am_start failed: %s", exc)
+        try:
+            adb.shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1", device=serial)
+            if logger:
+                logger.info("sms_code_phase_foreground monkey package=%s", package)
+        except Exception as monkey_exc:
+            if logger:
+                logger.debug("sms_code_phase_foreground monkey failed: %s", monkey_exc)
+
+    time.sleep(2.0)
+    return _is_package_visible_in_dump(adb=adb, serial=serial, package=package)
+
+
+def _resolve_telegram_package(phone_key: str | None, default_package: str) -> str:
+    current = load_current_account_record() or {}
+    current_phone = current.get("phone_key")
+    if phone_key and current_phone and current_phone == phone_key:
+        pkg = (current.get("telegram") or {}).get("package")
+        if pkg:
+            return pkg
+    return default_package or "org.telegram.messenger"
+
+
+def _is_package_visible_in_dump(*, adb: ADBClient, serial: str, package: str) -> bool:
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_sms_phase_focus.xml", device=serial)
+        xml = adb.shell("cat /sdcard/tg_sms_phase_focus.xml", device=serial) or ""
+        return package in xml
+    except Exception:
+        return False
 
 
 def _focus_code_field(adb: ADBClient, serial: str, logger=None) -> None:
@@ -535,7 +838,11 @@ def _handle_profile_info(adb: ADBClient, serial: str, phone_key: str | None, log
     if phone_key:
         update_account_record(
             phone_key,
-            {"telegram": {"logged_in": True, "profile_first_name": name}, "status": "LOGIN_OK"},
+            {
+                "status": "TG_LOGGED_IN",
+                "state": "TG_LOGGED_IN",
+                "telegram": {"logged_in": True, "profile_first_name": name},
+            },
         )
     return True
 
@@ -564,14 +871,151 @@ def _detect_2fa_password(adb: ADBClient, serial: str, logger=None) -> bool:
         return False
 
 
+def _detect_telegram_home_markers(adb: ADBClient, serial: str, logger=None) -> bool:
+    """
+    Best-effort detection of Telegram home/chat list surfaces after successful code submit.
+    """
+    home_markers = [
+        "chats",
+        "search",
+        "new message",
+        "settings",
+        "contacts",
+        "archived chats",
+        "saved messages",
+        "calls",
+    ]
+    strong_markers = {"new message", "settings", "contacts", "saved messages", "archived chats"}
+    code_markers = {
+        "enter code",
+        "verification code",
+        "confirmation code",
+        "login code",
+        "sms code",
+        "activation code",
+    }
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_home_after_code.xml", device=serial)
+        xml = (adb.shell("cat /sdcard/tg_home_after_code.xml", device=serial) or "").lower()
+    except Exception as exc:
+        if logger:
+            logger.debug("telegram home detect failed: %s", exc)
+        return False
+
+    hits = [m for m in home_markers if m in xml]
+    has_code_markers = any(marker in xml for marker in code_markers)
+    strong_hit = any(marker in hits for marker in strong_markers)
+    found = (len(hits) >= 2 or strong_hit) and not has_code_markers
+    if found and logger:
+        logger.info("Detected Telegram home/chat markers after code submit: hits=%s", hits[:4])
+    return found
+
+
+def _is_still_on_code_screen(adb: ADBClient, serial: str, logger=None) -> bool:
+    markers = [
+        "enter code",
+        "verification code",
+        "confirmation code",
+        "login code",
+        "sms code",
+        "activation code",
+        "we've sent an sms",
+    ]
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_code_screen_state.xml", device=serial)
+        xml = (adb.shell("cat /sdcard/tg_code_screen_state.xml", device=serial) or "").lower()
+        return any(marker in xml for marker in markers)
+    except Exception as exc:
+        if logger:
+            logger.debug("code screen detect failed: %s", exc)
+        return False
+
+
+def _detect_code_submission_error(adb: ADBClient, serial: str, logger=None) -> bool:
+    markers = [
+        "invalid code",
+        "wrong code",
+        "code is invalid",
+        "expired code",
+        "incorrect code",
+    ]
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_code_error.xml", device=serial)
+        xml = (adb.shell("cat /sdcard/tg_code_error.xml", device=serial) or "").lower()
+        found = any(marker in xml for marker in markers)
+        if found and logger:
+            logger.info("Detected Telegram code submission error marker.")
+        return found
+    except Exception as exc:
+        if logger:
+            logger.debug("code error detect failed: %s", exc)
+        return False
+
+
 def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: str | None = None, logger=None) -> bool:
     _focus_code_field(adb, serial, logger)
     if not _type_code(adb, serial, code, logger):
         return False
+
+    if logger:
+        logger.info("telegram_code_submit: waiting for post-submit state transitions...")
+
+    # Post-submit: prioritize real next-step surfaces before checking if code still exists in field.
+    transition_deadline = time.time() + 8.0
+    saw_code_screen = False
+    while time.time() < transition_deadline:
+        if _detect_profile_info(adb, serial, logger):
+            return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
+
+        if _detect_2fa_password(adb, serial, logger):
+            _fail_and_move(
+                phone_key,
+                "ACCOUNT_REQUIRES_2FA_PASSWORD",
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                uninstall=True,
+            )
+            return False
+
+        if _detect_telegram_home_markers(adb, serial, logger):
+            if phone_key:
+                update_account_record(
+                    phone_key,
+                    {
+                        "status": "TG_LOGGED_IN",
+                        "state": "TG_LOGGED_IN",
+                        "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                    },
+                )
+            return True
+
+        if _detect_code_submission_error(adb, serial, logger):
+            return False
+
+        on_code_screen = _is_still_on_code_screen(adb, serial, logger)
+        saw_code_screen = saw_code_screen or on_code_screen
+        if not on_code_screen:
+            # No code screen and no error marker usually means Telegram advanced.
+            if logger:
+                logger.info("telegram_code_submit: code screen no longer visible; treating as successful advance.")
+            if phone_key:
+                update_account_record(
+                    phone_key,
+                    {
+                        "status": "TG_LOGGED_IN",
+                        "state": "TG_LOGGED_IN",
+                        "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                    },
+                )
+            return True
+
+        time.sleep(1.0)
+
+    # Final checks after transition window.
     if _detect_profile_info(adb, serial, logger):
         return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
-    if not _verify_code_present(adb, serial, code, logger):
-        return False
+
     if _detect_2fa_password(adb, serial, logger):
         _fail_and_move(
             phone_key,
@@ -582,6 +1026,85 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
             uninstall=True,
         )
         return False
+
+    if _detect_telegram_home_markers(adb, serial, logger):
+        if phone_key:
+            update_account_record(
+                phone_key,
+                {
+                    "status": "TG_LOGGED_IN",
+                    "state": "TG_LOGGED_IN",
+                    "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                },
+            )
+        return True
+
+    if saw_code_screen:
+        # Diagnostic only. Absence of digits must not be treated as immediate failure.
+        field_has_code = _verify_code_present(adb, serial, code, logger)
+        if logger:
+            logger.info("telegram_code_submit: still on code screen after wait; code_field_has_digits=%s", field_has_code)
+        if not field_has_code:
+            # Telegram can accept the code and clear the field right before transitioning.
+            # Give a brief grace window before declaring failure.
+            grace_deadline = time.time() + 3.0
+            while time.time() < grace_deadline:
+                if _detect_profile_info(adb, serial, logger):
+                    return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
+
+                if _detect_2fa_password(adb, serial, logger):
+                    _fail_and_move(
+                        phone_key,
+                        "ACCOUNT_REQUIRES_2FA_PASSWORD",
+                        adb=adb,
+                        serial=serial,
+                        logger=logger,
+                        uninstall=True,
+                    )
+                    return False
+
+                if _detect_telegram_home_markers(adb, serial, logger):
+                    if phone_key:
+                        update_account_record(
+                            phone_key,
+                            {
+                                "status": "TG_LOGGED_IN",
+                                "state": "TG_LOGGED_IN",
+                                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                            },
+                        )
+                    return True
+
+                if not _is_still_on_code_screen(adb, serial, logger):
+                    if logger:
+                        logger.info(
+                            "telegram_code_submit: code field cleared and code screen disappeared during grace window; treating as success."
+                        )
+                    if phone_key:
+                        update_account_record(
+                            phone_key,
+                            {
+                                "status": "TG_LOGGED_IN",
+                                "state": "TG_LOGGED_IN",
+                                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                            },
+                        )
+                    return True
+                time.sleep(0.8)
+        return False
+
+    # Ambiguous but no clear failure marker.
+    if logger:
+        logger.info("telegram_code_submit: ambiguous post-submit state without code screen; treating as success.")
+    if phone_key:
+        update_account_record(
+            phone_key,
+            {
+                "status": "TG_LOGGED_IN",
+                "state": "TG_LOGGED_IN",
+                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+            },
+        )
     return True
 
 

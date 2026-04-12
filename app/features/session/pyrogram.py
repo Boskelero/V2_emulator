@@ -7,7 +7,6 @@ from app.features.fivesim.storage import load_current_account_record, update_acc
 from app.features.telegram.config import load_telegram_config
 from app.features.telegram.flow.mytelegram_code import (
     _ensure_telegram_foreground,
-    _open_chat_by_coords,
     _tap_and_extract_code,
 )
 
@@ -109,8 +108,7 @@ def _fetch_code_from_telegram_app(*, adb, serial: str, backend=None, logger=None
         if logger:
             logger.info("Could not foreground Telegram to fetch code.")
         return None
-    if not _open_chat_by_coords(adb=adb, serial=serial, logger=logger):
-        return None
+    # UI-based scan/tap extractor now handles chat/message discovery dynamically.
     code_ok, code = _tap_and_extract_code(adb=adb, serial=serial, logger=logger)
     if code_ok and code:
         return code

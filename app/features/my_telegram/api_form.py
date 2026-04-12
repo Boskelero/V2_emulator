@@ -109,6 +109,7 @@ def api_form_stub(*, adb: ADBClient | None = None, serial: str | None = None, lo
         logger.info("short_name filled -> %s", short_name_val)
         logger.info("api_id captured -> %s", api_id_val)
         logger.info("api_hash captured -> <hidden>")
+        logger.info("mytelegram_api_saved")
 
     print("[+] my.telegram API created successfully")
     print("[+] API ID and API HASH saved")
