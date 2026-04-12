@@ -6,6 +6,7 @@ from app.features.browser.controller import (
     browser_search_controller,
     browser_visit_controller,
     browser_close_tabs_controller,
+    browser_warmup_controller,
 )
 
 
@@ -25,26 +26,43 @@ class BrowserMenu:
             print("2) Google search")
             print("3) Visit website")
             print("4) Delete all tabs")
+            print("5) Browser warmup")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
-                adb, serial = self._get_adb_and_serial()
+                adb, serial, emulator_name = self._get_adb_and_serial()
                 if serial and adb:
-                    browser_setup_controller(adb=adb, serial=serial, logger=self.logger, config=self.config)
+                    browser_setup_controller(
+                        adb=adb,
+                        serial=serial,
+                        logger=self.logger,
+                        config=self.config,
+                        emulator_name=emulator_name,
+                    )
             elif choice == "2":
-                adb, serial = self._get_adb_and_serial()
+                adb, serial, _ = self._get_adb_and_serial()
                 query = input("Search query [random from file if empty]: ").strip()
                 if serial and adb:
                     browser_search_controller(query, adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "3":
-                adb, serial = self._get_adb_and_serial()
+                adb, serial, _ = self._get_adb_and_serial()
                 url = input("Website URL [random curated if empty]: ").strip()
                 if serial and adb:
                     browser_visit_controller(url, adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "4":
-                adb, serial = self._get_adb_and_serial()
+                adb, serial, _ = self._get_adb_and_serial()
                 if serial and adb:
                     browser_close_tabs_controller(adb=adb, serial=serial, logger=self.logger, config=self.config)
+            elif choice == "5":
+                adb, serial, emulator_name = self._get_adb_and_serial()
+                if serial and adb:
+                    browser_warmup_controller(
+                        adb=adb,
+                        serial=serial,
+                        logger=self.logger,
+                        config=self.config,
+                        emulator_name=emulator_name,
+                    )
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -55,10 +73,11 @@ class BrowserMenu:
         backend = self.parent.device_manager.backends.get("ldplayer")
         if not backend:
             print("LDPlayer backend unavailable.")
-            return None, None
+            return None, None, None
+        emulator_name = self.parent.config.ldplayer.default_instance
         serial = self.parent._get_any_serial(backend) or self.parent._ensure_ldplayer_serial(
-            backend, self.parent.config.ldplayer.default_instance
+            backend, emulator_name
         )
         if not serial:
             print("No ADB device available. Launch LDPlayer and retry.")
-        return getattr(backend, "adb", None), serial
+        return getattr(backend, "adb", None), serial, emulator_name
