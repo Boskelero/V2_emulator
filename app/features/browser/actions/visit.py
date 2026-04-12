@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import re
+import random
 from subprocess import TimeoutExpired
 from typing import Optional
 
@@ -37,6 +38,7 @@ def browser_visit(
             print("Target page confirmed.")
             if logger:
                 logger.info("Visit success via intent")
+            _simulate_human_browsing(adb, serial, logger)
             return True
         print("Intent navigation not confirmed; trying fallback...")
         if logger:
@@ -49,6 +51,7 @@ def browser_visit(
                 print("Visit success (fallback confirmed).")
                 if logger:
                     logger.info("Visit success via fallback attempt=%s", attempt)
+                _simulate_human_browsing(adb, serial, logger)
                 return True
         time.sleep(0.8)
 
@@ -264,4 +267,65 @@ def _tap_strict(adb, serial: str, x: int, y: int, logger, label: str) -> bool:
         if logger:
             logger.error("%s failed: %s", label, exc)
         return False
+
+
+# Human-like post-confirmation behavior --------------------------------------
+def _simulate_human_browsing(adb, serial: str, logger) -> None:
+    try:
+        scrolls = random.randint(1, 3)
+        print(f"Page confirmed. Starting light human behavior... (scrolls={scrolls})")
+        if logger:
+            logger.info("Human behavior: %s scrolls planned", scrolls)
+
+        # initial pause
+        pause = _random_pause(0.8, 2.4)
+        print(f"Waiting {pause:.2f}s before first scroll...")
+        time.sleep(pause)
+
+        for idx in range(1, scrolls + 1):
+            wait = _random_pause(0.4, 1.4)
+            print(f"Waiting {wait:.2f}s before scroll {idx}/{scrolls}...")
+            time.sleep(wait)
+            _random_scroll(adb, serial, logger, idx, scrolls)
+
+        tail = _random_pause(0.5, 1.8)
+        print(f"Human-like browsing finished. Final pause {tail:.2f}s.")
+        if logger:
+            logger.info("Human behavior finished; final pause %.2fs", tail)
+        time.sleep(tail)
+    except Exception as exc:
+        print(f"Human behavior simulation skipped due to error: {exc}")
+        if logger:
+            logger.debug("Human behavior simulation error: %s", exc)
+
+
+def _random_pause(min_s: float, max_s: float) -> float:
+    return random.uniform(min_s, max_s)
+
+
+def _random_scroll(adb, serial: str, logger, idx: int, total: int) -> None:
+    width_center = 500
+    center_jitter = random.randint(-80, 80)
+    start_x = max(200, width_center + center_jitter)
+    start_y = random.randint(1300, 1650)
+    end_y = random.randint(600, 900)
+    duration = random.randint(280, 520)  # milliseconds
+
+    print(f"Performing scroll {idx}/{total} ... (x={start_x}, y1={start_y}->y2={end_y}, dur={duration}ms)")
+    if logger:
+        logger.info(
+            "Scroll %s/%s x=%s y1=%s y2=%s dur=%sms",
+            idx,
+            total,
+            start_x,
+            start_y,
+            end_y,
+            duration,
+        )
+    try:
+        adb.shell(f"input swipe {start_x} {start_y} {start_x} {end_y} {duration}", device=serial, timeout=4.0, return_proc=True)
+    except Exception as exc:
+        print(f"Scroll {idx} failed: {exc}")
+        if logger:
+            logger.debug("Scroll %s failed: %s", idx, exc)
 

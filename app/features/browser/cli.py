@@ -33,7 +33,7 @@ class BrowserMenu:
                     browser_setup_controller(adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "2":
                 adb, serial = self._get_adb_and_serial()
-                query = input("Search query [example search]: ").strip() or "example search"
+                query = input("Search query [random from file if empty]: ").strip()
                 if serial and adb:
                     browser_search_controller(query, adb=adb, serial=serial, logger=self.logger, config=self.config)
             elif choice == "3":
