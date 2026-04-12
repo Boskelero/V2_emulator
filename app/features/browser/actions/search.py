@@ -200,14 +200,18 @@ def _open_first_result(adb, serial: str, query: str, cfg: BrowserConfig, logger)
         xml = _dump_ui(adb, serial, logger)
         diagnostics: dict = {}
         candidates = _find_result_candidates(xml, query, logger, diagnostics=diagnostics)
-        empty_text_retried = False
-        if not candidates and _should_retry_empty_text_dump(diagnostics) and not empty_text_retried:
-            empty_text_retried = True
+        empty_text_retry_count = 0
+        while not candidates and empty_text_retry_count < 2 and _should_retry_empty_text_dump(diagnostics):
+            empty_text_retry_count += 1
             pause = random.uniform(0.8, 1.2)
-            print(f"Transient empty-text UI dump detected; retrying once after {pause:.1f}s...")
+            print(
+                f"Transient empty-text UI dump detected; retry {empty_text_retry_count}/2 "
+                f"after {pause:.1f}s..."
+            )
             if logger:
                 logger.info(
-                    "Transient empty_text dump detected; retrying candidate extraction once after %.2fs. diagnostics=%s",
+                    "Transient empty_text dump detected; retrying candidate extraction %s/2 after %.2fs. diagnostics=%s",
+                    empty_text_retry_count,
                     pause,
                     diagnostics,
                 )
@@ -216,9 +220,28 @@ def _open_first_result(adb, serial: str, query: str, cfg: BrowserConfig, logger)
             diagnostics = {}
             candidates = _find_result_candidates(xml, query, logger, diagnostics=diagnostics)
 
-        if not candidates:
-            print(f"No candidates in cycle {attempt}; scrolling...")
+        recovery_scroll_used = False
+        if not candidates and _should_retry_empty_text_dump(diagnostics):
+            recovery_scroll_used = True
+            print("Still empty-text heavy after retries; doing one recovery scroll and immediate re-dump...")
+            if logger:
+                logger.info(
+                    "Still empty_text-heavy after retries; running one recovery scroll + immediate re-dump. diagnostics=%s",
+                    diagnostics,
+                )
             _scroll_results_page(adb, serial, logger)
+            xml = _dump_ui(adb, serial, logger)
+            diagnostics = {}
+            candidates = _find_result_candidates(xml, query, logger, diagnostics=diagnostics)
+
+        if not candidates:
+            if recovery_scroll_used:
+                print(f"No candidates in cycle {attempt} after recovery scroll; continuing...")
+                if logger:
+                    logger.info("No candidates after recovery scroll in cycle=%s", attempt)
+            else:
+                print(f"No candidates in cycle {attempt}; scrolling...")
+                _scroll_results_page(adb, serial, logger)
             continue
 
         tapped_this_cycle = 0

@@ -1,7 +1,6 @@
 ﻿cnn crypto news
 bbc technology news
 coindesk ethereum updates
-cointelegraph crypto market
 techcrunch ai tools
 forbes productivity tools
 reddit learn python fast
