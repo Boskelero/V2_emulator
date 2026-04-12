@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import re
 import time
 from typing import Optional
@@ -8,7 +9,8 @@ import xml.etree.ElementTree as ET
 
 from app.features.browser.config import BrowserConfig, load_browser_config
 from app.features.browser.actions.setup import _handle_google_consent
-from app.features.browser.actions.data_loader import _get_random_search_term
+from app.features.browser.actions.data_loader import _get_random_search_term, _normalize_search_text
+from app.features.browser.actions.post_visit import handle_post_visit_page
 
 
 def browser_search(
@@ -24,7 +26,11 @@ def browser_search(
         print("No ADB device available; cannot run search.")
         return False
 
-    q = query or _get_random_search_term(logger)
+    q = _normalize_search_text(query or _get_random_search_term(logger))
+    if not q:
+        q = _normalize_search_text(_get_random_search_term(logger))
+    if not q:
+        q = "latest crypto news"
     if logger:
         logger.info("browser_search starting query=%s", q)
     print(f"Starting Google search for: {q}")
@@ -49,6 +55,12 @@ def browser_search(
         print("Search target opened successfully.")
         if logger:
             logger.info("Search target opened successfully")
+        try:
+            handle_post_visit_page(adb, serial, logger=logger, config=cfg)
+        except Exception as exc:
+            print(f"Post-visit helper failed (non-fatal): {exc}")
+            if logger:
+                logger.warning("Post-visit helper failed (non-fatal): %s", exc)
         return True
 
     print("Target page not confirmed after click.")
@@ -186,7 +198,24 @@ def _open_first_result(adb, serial: str, query: str, cfg: BrowserConfig, logger)
 
     for attempt in range(1, 4):
         xml = _dump_ui(adb, serial, logger)
-        candidates = _find_result_candidates(xml, query, logger)
+        diagnostics: dict = {}
+        candidates = _find_result_candidates(xml, query, logger, diagnostics=diagnostics)
+        empty_text_retried = False
+        if not candidates and _should_retry_empty_text_dump(diagnostics) and not empty_text_retried:
+            empty_text_retried = True
+            pause = random.uniform(0.8, 1.2)
+            print(f"Transient empty-text UI dump detected; retrying once after {pause:.1f}s...")
+            if logger:
+                logger.info(
+                    "Transient empty_text dump detected; retrying candidate extraction once after %.2fs. diagnostics=%s",
+                    pause,
+                    diagnostics,
+                )
+            time.sleep(pause)
+            xml = _dump_ui(adb, serial, logger)
+            diagnostics = {}
+            candidates = _find_result_candidates(xml, query, logger, diagnostics=diagnostics)
+
         if not candidates:
             print(f"No candidates in cycle {attempt}; scrolling...")
             _scroll_results_page(adb, serial, logger)
@@ -295,10 +324,15 @@ def _find_result_bounds(xml: str, query: str):
     return chosen["center"]
 
 
-def _find_result_candidates(xml: str, query: str, logger=None) -> list[dict]:
+def _find_result_candidates(xml: str, query: str, logger=None, diagnostics: Optional[dict] = None) -> list[dict]:
+    if diagnostics is not None:
+        diagnostics.clear()
+
     try:
         tree = ET.fromstring(xml)
     except Exception:
+        if diagnostics is not None:
+            diagnostics.update({"entries_count": 0, "reject_counts": {}, "parse_error": True})
         return []
 
     nodes = list(tree.iter())
@@ -370,6 +404,8 @@ def _find_result_candidates(xml: str, query: str, logger=None) -> list[dict]:
         )
 
     if not entries:
+        if diagnostics is not None:
+            diagnostics.update({"entries_count": 0, "reject_counts": dict(reject_counts), "no_entries": True})
         print("No candidate entries after basic filtering.")
         if rejected_samples:
             print(f"Sample rejected texts: {rejected_samples}")
@@ -433,6 +469,15 @@ def _find_result_candidates(xml: str, query: str, logger=None) -> list[dict]:
             clickable_candidates.append(candidate)
 
     if title_candidates:
+        if diagnostics is not None:
+            diagnostics.update(
+                {
+                    "entries_count": len(entries),
+                    "reject_counts": dict(reject_counts),
+                    "candidate_type": "title",
+                    "candidate_count": len(title_candidates),
+                }
+            )
         title_candidates.sort(key=lambda c: (-c["score"], c["cy"], -c["width"]))
         print("Top title candidates:")
         for idx, c in enumerate(title_candidates[:5], start=1):
@@ -443,6 +488,15 @@ def _find_result_candidates(xml: str, query: str, logger=None) -> list[dict]:
         return title_candidates[:5]
 
     if clickable_candidates:
+        if diagnostics is not None:
+            diagnostics.update(
+                {
+                    "entries_count": len(entries),
+                    "reject_counts": dict(reject_counts),
+                    "candidate_type": "clickable",
+                    "candidate_count": len(clickable_candidates),
+                }
+            )
         clickable_candidates.sort(key=lambda c: (-c["score"], c["cy"], -c["width"]))
         print("Top clickable fallback candidates:")
         for idx, c in enumerate(clickable_candidates[:5], start=1):
@@ -455,6 +509,15 @@ def _find_result_candidates(xml: str, query: str, logger=None) -> list[dict]:
     print(f"No result title or clickable fallback found. title_candidates=0 clickable_candidates=0")
     if rejected_samples:
         print(f"Sample rejected texts: {rejected_samples}")
+    if diagnostics is not None:
+        diagnostics.update(
+            {
+                "entries_count": len(entries),
+                "reject_counts": dict(reject_counts),
+                "candidate_type": "none",
+                "candidate_count": 0,
+            }
+        )
     if logger:
         logger.info("Result candidate selection empty. reject_counts=%s", reject_counts)
     return []
@@ -473,6 +536,24 @@ def _parse_bounds(bounds: str):
     if not m:
         return None
     return tuple(map(int, m.groups()))
+
+
+def _should_retry_empty_text_dump(diagnostics: Optional[dict]) -> bool:
+    if not diagnostics:
+        return False
+    if int(diagnostics.get("entries_count", 0)) > 0:
+        return False
+
+    reject_counts = diagnostics.get("reject_counts") or {}
+    if not reject_counts:
+        return False
+
+    empty_text_count = int(reject_counts.get("empty_text", 0))
+    total_rejects = sum(int(v) for v in reject_counts.values())
+    if total_rejects <= 0:
+        return False
+
+    return empty_text_count >= max(3, int(total_rejects * 0.7))
 
 
 def _looks_like_domain_or_url(text: str) -> bool:

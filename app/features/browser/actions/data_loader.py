@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import random
+import re
+import unicodedata
 from pathlib import Path
 from typing import Iterable, List
 
@@ -74,7 +76,12 @@ def _get_random_search_term(logger=None) -> str:
     base = Path(__file__).resolve().parent
     terms_path = base / "search-terms.txt"
     terms = _load_lines_from_file(terms_path, DEFAULT_SEARCH_TERMS, logger)
-    choice = random.choice(terms) if terms else random.choice(DEFAULT_SEARCH_TERMS)
+    normalized_terms = [_normalize_search_text(t) for t in terms]
+    normalized_terms = [t for t in normalized_terms if t]
+    if not normalized_terms:
+        normalized_terms = [_normalize_search_text(t) for t in DEFAULT_SEARCH_TERMS]
+        normalized_terms = [t for t in normalized_terms if t]
+    choice = random.choice(normalized_terms) if normalized_terms else "latest crypto news"
     msg = f"Using random search: {choice}"
     print(msg)
     if logger:
@@ -94,3 +101,20 @@ def _filter_lines(lines: Iterable[str]) -> List[str]:
 
 def _format_lines(lines: Iterable[str]) -> str:
     return "\n".join(lines) + "\n"
+
+
+def _normalize_search_text(text: str) -> str:
+    if text is None:
+        return ""
+
+    text = text.replace("\ufeff", " ")
+    cleaned = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category in {"Cf", "Cc"}:
+            continue
+        cleaned.append(ch)
+
+    normalized = "".join(cleaned).replace("\u00a0", " ")
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized
