@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -23,6 +24,11 @@ def browser_close_tabs(*, adb, serial: str | None, logger=None, config: BrowserC
 
     if not _launch_chrome(adb, serial, cfg, logger):
         return False
+
+    if not _open_google_home_before_tab_cleanup(adb, serial, cfg, logger):
+        print("Google home pre-step failed or unconfirmed; continuing with tab cleanup...")
+        if logger:
+            logger.warning("Google home pre-step failed/unconfirmed before tab cleanup; proceeding anyway")
 
     if not _ensure_tab_switcher(adb, serial, cfg, logger):
         print("Could not open tab switcher; aborting tab cleanup.")
@@ -79,6 +85,57 @@ def _launch_chrome(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
         if logger:
             logger.error("Chrome launch failed during tab cleanup: %s", exc)
         return False
+
+
+def _open_google_home_before_tab_cleanup(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
+    print("Opening google.com before tab cleanup...")
+    intent_cmd = (
+        f'am start -a android.intent.action.VIEW -d https://google.com '
+        f'{cfg.browser_package}/{cfg.launch_activity}'
+    )
+    try:
+        result = adb.shell(intent_cmd, device=serial, timeout=6.0, return_proc=True)
+        if logger:
+            logger.info(
+                "google.com pre-cleanup intent rc=%s stdout=%s stderr=%s",
+                result.returncode,
+                result.stdout.strip(),
+                result.stderr.strip(),
+            )
+        if result.returncode != 0:
+            print(f"google.com pre-cleanup intent failed rc={result.returncode}")
+            return False
+    except Exception as exc:
+        print(f"google.com pre-cleanup intent failed: {exc}")
+        if logger:
+            logger.error("google.com pre-cleanup intent failed: %s", exc)
+        return False
+
+    settle_seconds = random.uniform(2.5, 4.0)
+    print(f"Waiting {settle_seconds:.1f}s on google.com before cleanup...")
+    time.sleep(settle_seconds)
+
+    # Optional lightweight confirmation; non-fatal.
+    xml = _dump_ui(adb, serial, logger)
+    lower = xml.lower()
+    google_like = any(
+        marker in lower
+        for marker in (
+            "google.com",
+            "google search",
+            "before you continue to google",
+            "search or type web address",
+        )
+    )
+    if google_like:
+        print("google/home-like state detected before tab cleanup.")
+        if logger:
+            logger.info("google/home-like state detected before tab cleanup")
+    else:
+        print("google/home-like state not clearly detected; continuing anyway.")
+        if logger:
+            logger.info("google/home-like state not clearly detected before tab cleanup")
+    return True
 
 
 def _ensure_tab_switcher(adb, serial: str, cfg: BrowserConfig, logger) -> bool:
