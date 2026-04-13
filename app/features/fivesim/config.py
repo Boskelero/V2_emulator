@@ -25,6 +25,8 @@ class FiveSimConfig:
     base_url: str
     request_timeout: float
     max_retries: int
+    max_price_per_number: float
+    prefer_cheapest: bool
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -34,6 +36,19 @@ def _read_toml(path: Path) -> dict[str, Any]:
     if content.startswith(b"\xef\xbb\xbf"):
         content = content[3:]
     return tomllib.loads(content.decode("utf-8"))
+
+
+def _to_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 def load_fivesim_config(
@@ -54,6 +69,9 @@ def load_fivesim_config(
     base_url = _env("FIVESIM_BASE_URL", "https://5sim.net")
     request_timeout = float(env.get("FIVESIM_TIMEOUT", data.get("timeout", 10.0)) or 10.0)
     max_retries = int(env.get("FIVESIM_MAX_RETRIES", data.get("max_retries", 3)) or 3)
+    max_price_raw = env.get("FIVESIM_MAX_PRICE_PER_NUMBER", data.get("max_price_per_number", 2.5))
+    max_price_per_number = float(max_price_raw or 2.5)
+    prefer_cheapest = _to_bool(env.get("FIVESIM_PREFER_CHEAPEST", data.get("prefer_cheapest", True)), default=True)
 
     return FiveSimConfig(
         api_key=api_key,
@@ -63,4 +81,6 @@ def load_fivesim_config(
         base_url=base_url.rstrip("/"),
         request_timeout=request_timeout,
         max_retries=max_retries,
+        max_price_per_number=max_price_per_number,
+        prefer_cheapest=prefer_cheapest,
     )

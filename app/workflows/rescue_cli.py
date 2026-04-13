@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.features.my_telegram.api_form import api_form_stub
-from app.features.my_telegram.controller import start_my_telegram_flow
+from app.features.my_telegram_local_browser.controller import (
+    run_local_browser_create_api_flow,
+    run_local_browser_login_flow,
+)
 from app.features.session.controller import build_session
-from app.features.fivesim.storage import load_current_account_record
+from app.features.fivesim.storage import update_account_record
 
 
 PARTIAL_STATES = {"MYTG_PENDING", "MYTG_API_FORM_PENDING", "SESSION_PENDING"}
 ACCOUNTS_ACTIVE_DIR = Path("data/accounts/active")
+COOLDOWN_MAP = {
+    "short_retry": ("cooldown_60m", 60 * 60),
+    "cooldown_60m": ("cooldown_23h", 23 * 60 * 60),
+    "cooldown_23h": ("cooldown_23h", 23 * 60 * 60),
+}
 
 
 class RescueMenu:
@@ -152,13 +159,25 @@ class RescueMenu:
     # Handlers -----------------------------------------------------------
     def _handle_api_form(self, data, backend, runtime_name, serial):
         logger = self.parent.logger.getChild("rescue.api_form")
-        ok, reason = api_form_stub(adb=backend.adb, serial=serial, logger=logger)
+        ok, reason = run_local_browser_create_api_flow(
+            backend=backend,
+            instance_name=runtime_name,
+            adb=backend.adb,
+            serial=serial,
+            logger=logger,
+        )
         self._post_rescue_result(data, ok, reason or "api_form_failed")
 
     def _handle_mytg_login(self, data, backend, runtime_name, serial):
         logger = self.parent.logger.getChild("rescue.mytg")
-        ok = start_my_telegram_flow(backend=backend, instance_name=runtime_name, adb=backend.adb, serial=serial, logger=logger)
-        self._post_rescue_result(data, ok, "mytg_login_failed")
+        ok, reason = run_local_browser_login_flow(
+            backend=backend,
+            instance_name=runtime_name,
+            adb=backend.adb,
+            serial=serial,
+            logger=logger,
+        )
+        self._post_rescue_result(data, ok, reason or "mytg_login_failed")
 
     def _handle_session_build(self, data, backend, runtime_name, serial):
         logger = self.parent.logger.getChild("rescue.session")
@@ -173,7 +192,6 @@ class RescueMenu:
         phone_key = data.get("phone_key")
         if not phone_key:
             return
-        from app.features.fivesim.storage import update_account_record
 
         if ok:
             update_account_record(phone_key, {"rescue_needed": False})
@@ -200,5 +218,23 @@ class RescueMenu:
 
 
 def _increment_cooldown(phone_key: str, mt_block: dict, failure_reason: str):
-    from app.features.my_telegram.http_fallback import _apply_cooldown
-    _apply_cooldown(phone_key, mt_block, failure_reason=failure_reason)
+    stage = mt_block.get("cooldown_stage") or "short_retry"
+    next_stage, seconds = COOLDOWN_MAP.get(stage, ("cooldown_60m", 60 * 60))
+    now = datetime.now(timezone.utc)
+    until = now + timedelta(seconds=seconds)
+    update_account_record(
+        phone_key,
+        {
+            "state": "MYTG_API_FORM_PENDING",
+            "partial_reason": failure_reason,
+            "preserve": True,
+            "rescue_needed": True,
+            "my_telegram": {
+                "cooldown_until": until.isoformat(),
+                "cooldown_stage": next_stage,
+                "next_retry_method": "local_browser",
+                "last_error": failure_reason,
+                "last_retry_at": now.isoformat(),
+            },
+        },
+    )

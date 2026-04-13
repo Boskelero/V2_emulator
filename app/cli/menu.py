@@ -18,12 +18,11 @@ from app.features.sockstun import (
 from app.features.telegram import (
     check_proxy_ip_allowed,
     ensure_telegram_installed,
-    is_telegram_installed,
     load_telegram_config,
 )
 from app.features.browser import BrowserMenu
 from app.features.telegram.flow.controller import start_controller
-from app.features.my_telegram.cli import MyTelegramMenu
+from app.features.my_telegram_local_browser.cli import MyTelegramMenu
 from app.features.telegram.cli import TelegramMenu
 from app.features.fivesim.cli import FiveSimMenu
 from app.features.session.cli import SessionMenu
@@ -58,15 +57,15 @@ class MainMenu:
 
         self.actions: Dict[str, Callable[[], None]] = {
             "1": self.workflow_tools_menu,
-            "3": self.proxy_manager_menu,
-            "4": self.emulator_tools_menu,
-            "5": self.settings_menu,
-            "6": self.run_diagnostics,
-            "11": self.browser_tools_menu,
-            "10": self.telegram_tools_menu,
-            "12": self.my_telegram_tools_menu,
-            "13": self.fivesim_tools_menu,
-            "14": self.session_tools_menu,
+            "2": self.proxy_manager_menu,
+            "3": self.emulator_tools_menu,
+            "4": self.telegram_tools_menu,
+            "5": self.browser_tools_menu,
+            "6": self.my_telegram_tools_menu,
+            "7": self.fivesim_tools_menu,
+            "8": self.session_tools_menu,
+            "9": self.settings_menu,
+            "10": self.run_diagnostics,
             "0": self.exit_app,
             "q": self.exit_app,
         }
@@ -185,7 +184,6 @@ class MainMenu:
         if not serial:
             return False
 
-        already_installed = is_telegram_installed(backend=backend, serial=serial, config=tg_cfg, logger=tg_logger)
         ok = ensure_telegram_installed(
             backend=backend,
             instance_name=instance_name,
@@ -248,25 +246,25 @@ class MainMenu:
     def _print_header(self):
         print("\n=== Automation CLI ===")
         print("1) Job tools")
-        print("3) Proxy manager")
-        print("4) LDPlayer tools")
-        print("5) Settings")
-        print("6) Diagnostics")
-        print("10) Telegram tools")
-        print("11) Browser tools")
-        print("12) MyTelegram tools")
-        print("13) 5sim tools")
-        print("14) Session tools")
+        print("2) Proxy manager")
+        print("3) LDPlayer tools")
+        print("4) Telegram tools")
+        print("5) Browser tools")
+        print("6) MyTelegram tools")
+        print("7) 5sim tools")
+        print("8) Session tools")
+        print("9) Settings")
+        print("10) Diagnostics")
         print("0/q) Exit")
 
     def _require_proxy_ready(self, backend, instance_name: str, tg_cfg, tg_logger):
         serial = self._get_any_serial(backend) or self._ensure_ldplayer_serial(backend, instance_name)
         if not serial:
-            print("ERROR: No ADB device available. Launch LDPlayer and rerun option 10.")
+            print("ERROR: No ADB device available. Launch LDPlayer and retry.")
             return None
 
         if not is_sockstun_installed(backend=backend, serial=serial, config=self.sockstun_cfg, logger=tg_logger):
-            print("Proxy not ready: Sockstun not installed. Run option 10 first.")
+            print("Proxy not ready: Sockstun not installed. Run workflow setup proxy+Telegram first.")
             self.sockstun_ready = False
             return None
 
@@ -274,7 +272,7 @@ class MainMenu:
             tg_cfg, tg_logger, adb=backend.adb, serial=serial
         )
         if not allowed:
-            print("Blocked: proxy/IP gate not satisfied. Run option 10 to reapply proxy.")
+            print("Blocked: proxy/IP gate not satisfied. Re-run proxy setup before Telegram.")
             if reason == "blocked-ip-match-host":
                 print("Device IP matches host IP (proxy inactive).")
             elif reason == "blocked-device-ip-missing":
@@ -300,7 +298,7 @@ class MainMenu:
 
     def _ensure_ldplayer_serial(self, backend, instance_name: str):
         """
-        Try to start the instance and attach ADB so option 10 can set proxy.
+        Try to start the instance and attach ADB for workflow/manual actions.
         Mirrors the lightweight flow from test_ldplayer but without prompts.
         """
         serial = self._get_any_serial(backend)

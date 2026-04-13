@@ -89,3 +89,30 @@ def run_local_browser_mytelegram_create_api_cli(parent_menu) -> bool:
     else:
         print(f"Local browser API creation failed: {reason or 'unknown error'}")
     return ok
+
+
+class MyTelegramMenu:
+    def __init__(self, parent_menu):
+        self.parent = parent_menu
+
+    def show(self):
+        while True:
+            print("\n=== MyTelegram Tools ===")
+            print("1) Local Browser Login")
+            print("2) Local Browser Create API")
+            print("q) Back")
+            choice = input("Select: ").strip().lower()
+            if choice == "1":
+                self.local_browser_login()
+            elif choice == "2":
+                self.local_browser_create_api()
+            elif choice in {"q", "quit", "back"}:
+                return
+            else:
+                print("Invalid selection.")
+
+    def local_browser_login(self):
+        return run_local_browser_mytelegram_login_cli(self.parent)
+
+    def local_browser_create_api(self):
+        return run_local_browser_mytelegram_create_api_cli(self.parent)

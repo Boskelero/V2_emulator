@@ -35,3 +35,13 @@ class FiveSimOrder:
     sms: List[FiveSimSMS]
     created_at: Optional[str]
     expires_at: Optional[str]
+
+
+@dataclass(frozen=True)
+class FiveSimPriceCandidate:
+    country: str
+    operator: str
+    product: str
+    price: float
+    count: int
+    rate: Optional[float] = None

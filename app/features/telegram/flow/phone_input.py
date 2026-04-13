@@ -4,6 +4,7 @@ import re
 import time
 from app.adb.client import ADBClient
 from app.features.fivesim import (
+    FiveSimPurchaseError,
     FiveSimService,
     load_fivesim_config,
     create_account_record,
@@ -24,8 +25,19 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
 
     cfg = load_fivesim_config()
     svc = FiveSimService(cfg)
+    if logger:
+        logger.info("5sim max price: %s", cfg.max_price_per_number)
     try:
-        num = svc.get_number()
+        num = svc.buy_cheapest_number_within_limit(
+            product=cfg.default_product,
+            max_price=cfg.max_price_per_number,
+            prefer_cheapest=cfg.prefer_cheapest,
+            logger=logger,
+        )
+    except FiveSimPurchaseError as exc:
+        if logger:
+            logger.error("5sim buy failed reason=%s detail=%s", exc.reason, exc.detail or "none")
+        return False, f"5sim error: {exc.reason}", None, None
     except Exception as exc:
         msg = _short_error(exc)
         if logger:

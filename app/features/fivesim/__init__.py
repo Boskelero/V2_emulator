@@ -1,6 +1,6 @@
 from .config import FiveSimConfig, load_fivesim_config
-from .service import FiveSimService
-from .models import FiveSimNumber, FiveSimOrder, FiveSimSMS
+from .service import FiveSimService, FiveSimAPIError, FiveSimPurchaseError
+from .models import FiveSimNumber, FiveSimOrder, FiveSimPriceCandidate, FiveSimSMS
 from .storage import (
     create_account_record,
     update_account_record,
@@ -19,8 +19,11 @@ __all__ = [
     "FiveSimConfig",
     "load_fivesim_config",
     "FiveSimService",
+    "FiveSimAPIError",
+    "FiveSimPurchaseError",
     "FiveSimNumber",
     "FiveSimOrder",
+    "FiveSimPriceCandidate",
     "FiveSimSMS",
     "create_account_record",
     "update_account_record",

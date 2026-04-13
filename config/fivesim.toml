@@ -5,3 +5,5 @@ service = "telegram"
 base_url = "https://5sim.net"
 timeout = 10
 max_retries = 3
+max_price_per_number = 2.5
+prefer_cheapest = true

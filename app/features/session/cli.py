@@ -4,6 +4,7 @@ from app.features.session.controller import build_session
 from app.features.session.pyrogram import build_pyrogram_session
 from app.features.session.telethon import build_telethon_session
 from app.features.session.tdata import build_tdata
+from app.features.fivesim.storage import load_current_account_record
 
 
 class SessionMenu:
@@ -31,7 +32,41 @@ class SessionMenu:
 
     def _pyrogram(self):
         logger = self.parent.logger.getChild("session.pyrogram")
-        build_pyrogram_session(logger=logger)
+        backend = self.parent.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("[-] Pyrogram session build failed: ldplayer_backend_unavailable")
+            return
+
+        instance_name = getattr(getattr(self.parent, "config", None), "ldplayer", None)
+        instance_name = getattr(instance_name, "default_instance", None)
+        get_serial = getattr(self.parent, "_get_any_serial", None)
+        ensure_serial = getattr(self.parent, "_ensure_ldplayer_serial", None)
+
+        serial = get_serial(backend) if callable(get_serial) else None
+        if not serial and callable(ensure_serial) and instance_name:
+            serial = ensure_serial(backend, instance_name)
+        if not serial:
+            print("[-] Pyrogram session build failed: no_adb_serial")
+            return
+
+        ok, session_string, reason = build_pyrogram_session(
+            return_string=True,
+            logger=logger,
+            adb=backend.adb,
+            serial=serial,
+            backend=backend,
+        )
+        if ok and session_string:
+            print("[+] Pyrogram session created and saved.")
+            current = load_current_account_record() or {}
+            phone = current.get("phone_key") or current.get("phone_number") or "unknown"
+            print(f"[+] Phone: {phone}")
+            return
+
+        if reason in {"session_code_not_found", "clipboard_empty"}:
+            print("[-] Failed to extract Telegram login code")
+            return
+        print(f"[-] Pyrogram session build failed: {reason or 'unknown error'}")
 
     def _telethon(self):
         logger = self.parent.logger.getChild("session.telethon")

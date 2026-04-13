@@ -718,7 +718,13 @@ class CycleRunner:
         # Map common stop reasons
         if err and "5sim error" in err:
             text = err.lower()
-            if "no numbers" in text or "no free phones" in text:
+            if (
+                "no numbers" in text
+                or "no free phones" in text
+                or "no_number_within_price_limit" in text
+                or "no_price_data" in text
+                or "buy_failed_within_price_limit" in text
+            ):
                 return False, "no_number"
             if "balance" in text or "insufficient" in text:
                 return False, "no_balance"
