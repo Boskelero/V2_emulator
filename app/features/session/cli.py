@@ -93,7 +93,55 @@ class SessionMenu:
 
     def _telethon(self):
         logger = self.parent.logger.getChild("session.telethon")
-        build_telethon_session(logger=logger)
+        backend = self.parent.device_manager.backends.get("ldplayer")
+        if not backend:
+            print("[-] Telethon session build failed: ldplayer_backend_unavailable")
+            return
+
+        instance_name = getattr(getattr(self.parent, "config", None), "ldplayer", None)
+        instance_name = getattr(instance_name, "default_instance", None)
+        get_serial = getattr(self.parent, "_get_any_serial", None)
+        ensure_serial = getattr(self.parent, "_ensure_ldplayer_serial", None)
+
+        serial = get_serial(backend) if callable(get_serial) else None
+        if not serial and callable(ensure_serial) and instance_name:
+            serial = ensure_serial(backend, instance_name)
+        if not serial:
+            print("[-] Telethon session build failed: no_adb_serial")
+            return
+
+        ok, session_string, reason = build_telethon_session(
+            return_string=True,
+            logger=logger,
+            adb=backend.adb,
+            serial=serial,
+            backend=backend,
+        )
+        if ok and session_string:
+            print("[+] Telethon session created and saved.")
+            print("[+] JSON updated.")
+            current = load_current_account_record() or {}
+            phone = current.get("phone_key") or current.get("phone_number") or "unknown"
+            print(f"[+] Phone: {phone}")
+            if reason == "export_failed":
+                print("[!] Export files could not be fully created.")
+            else:
+                export_dir = Path("sessions") / str(phone)
+                print(f"[+] Export folder created: {export_dir.as_posix()}/")
+                if (export_dir / "telethon" / "session.txt").exists():
+                    print("[+] Session file saved: telethon/session.txt")
+                if (export_dir / "account.json").exists():
+                    print("[+] Account snapshot saved: account.json")
+                if (export_dir / "meta.txt").exists():
+                    print("[+] Meta file saved: meta.txt")
+                if (export_dir / "f2a.txt").exists():
+                    print("[+] F2A file saved: f2a.txt")
+            return
+
+        if reason in {"session_code_not_found", "clipboard_empty"}:
+            print("[-] Failed to extract Telegram login code")
+            return
+        print(f"[-] Telethon session build failed: {reason or 'unknown error'}")
 
     def _tdata(self):
         logger = self.parent.logger.getChild("session.tdata")

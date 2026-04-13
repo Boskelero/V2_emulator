@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Tuple, Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+from app.features.session.event_loop import ensure_main_event_loop
 from app.features.session.exporter import export_pyrogram_session_bundle
 from app.features.session.telegram_code_flow import (
     fetch_telegram_login_code,
@@ -29,6 +30,8 @@ def build_pyrogram_session(
         (success, session_string, reason) when return_string=True
         success (bool) when return_string=False
     """
+    ensure_main_event_loop()
+
     try:
         from pyrogram import Client
     except Exception as exc:  # pragma: no cover - optional dep

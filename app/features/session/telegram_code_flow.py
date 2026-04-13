@@ -165,11 +165,30 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
             _preview(" | ".join(candidates[:5])),
         )
 
+    login_codes: list[str] = []
+    fallback_codes: list[str] = []
+    all_codes: list[str] = []
+
     for value in candidates:
-        code = _extract_confirmation_code(value)
-        if code:
-            return code
-    return None
+        login_match = re.search(r"login code:\s*(\d{5})", value, flags=re.IGNORECASE)
+        if login_match:
+            code = login_match.group(1)
+            login_codes.append(code)
+            all_codes.append(code)
+            continue
+
+        fallback_match = re.search(r"\b(\d{5})\b", value)
+        if fallback_match:
+            code = fallback_match.group(1)
+            fallback_codes.append(code)
+            all_codes.append(code)
+
+    selected = login_codes[-1] if login_codes else (fallback_codes[-1] if fallback_codes else None)
+    if logger and all_codes:
+        logger.info("session_code_flow_ui_codes_found=%s", ",".join(all_codes))
+    if logger and selected:
+        logger.info("session_code_flow_ui_code_selected=%s", selected)
+    return selected
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
