@@ -40,7 +40,6 @@ data/accounts/
 data/runtime/
 
 # Local assets
-config/postern.apk
 app/features/proxy/proxy-list.txt
 
 # OS

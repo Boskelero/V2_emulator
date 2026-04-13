@@ -1,6 +1,6 @@
 ﻿# LDPlayer Automation Base (Python CLI)
 
-A minimal CLI that manages LDPlayer 9 instances, installs Postern, and provides a thin automation scaffold.
+A minimal CLI that manages LDPlayer 9 instances and provides a thin automation scaffold.
 
 ## Requirements
 - Windows, Python 3.11+
@@ -14,16 +14,16 @@ A minimal CLI that manages LDPlayer 9 instances, installs Postern, and provides 
    - If prompted, paste the full path to `adb.exe` (saved to `.env`).
    - If no instances exist, allow auto-create. Resolution is set to 1080x1920, dpi 480.
 4) In LDPlayer: **Settings → Other settings → ADB debugging → Open local connection**, enable **Root permission**, save, and restart the emulator once.
-5) Run `python main.py` again → option **10** to start/stop + verify ADB and auto-install Postern.
+5) Run `python main.py` again to continue with the workflow tools.
 
 ## Daily use
 - `python main.py`
-- Option **10**: start/stop instance, wait for ADB, install/launch Postern (uses adb when available, ldconsole fallback otherwise).
+- Option **10**: Telegram tools.
 - Option **4**: list/start/stop instances.
 - Logs: detailed logs stay in `logs/app.log`; console shows only warnings/errors plus concise status prints.
 
 ## Configuration
-- `.env` is auto-created with `ADB_PATH`, `LDPLAYER_CONSOLE`, `LDPLAYER_INSTANCE`, `POSTERN_APK`, `POSTERN_PACKAGE`.
+- `.env` is auto-created with `ADB_PATH`, `LDPLAYER_CONSOLE`, and `LDPLAYER_INSTANCE`.
 - Default settings live in `config/settings.toml`.
 - To avoid pinning the wrong device, leave `ADB_DEFAULT_DEVICE` blank unless you explicitly want to target a specific serial.
 

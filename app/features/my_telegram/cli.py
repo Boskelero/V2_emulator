@@ -3,6 +3,10 @@ from __future__ import annotations
 from app.features.my_telegram.controller import start_my_telegram_flow
 from app.features.my_telegram.api_form import api_form_stub
 from app.features.my_telegram.http_fallback import run_http_fallback
+from app.features.my_telegram_local_browser.cli import (
+    run_local_browser_mytelegram_create_api_cli,
+    run_local_browser_mytelegram_login_cli,
+)
 
 
 class MyTelegramMenu:
@@ -15,6 +19,8 @@ class MyTelegramMenu:
             print("1) Login to my.telegram")
             print("2) Set API title and short")
             print("3) HTTP fallback")
+            print("4) Local Browser Login")
+            print("5) Local Browser Create API")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -23,6 +29,10 @@ class MyTelegramMenu:
                 self.set_api_title_short()
             elif choice == "3":
                 self.http_fallback()
+            elif choice == "4":
+                self.local_browser_login()
+            elif choice == "5":
+                self.local_browser_create_api()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -87,3 +97,9 @@ class MyTelegramMenu:
         else:
             print(f"HTTP fallback failed: {msg or 'unknown'}")
         return ok
+
+    def local_browser_login(self):
+        return run_local_browser_mytelegram_login_cli(self.parent)
+
+    def local_browser_create_api(self):
+        return run_local_browser_mytelegram_create_api_cli(self.parent)

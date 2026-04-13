@@ -11,18 +11,13 @@ from app.features.telegram import (
     load_telegram_config,
 )
 from app.features.telegram.flow.controller import start_controller
-from app.features.browser.controller import (
-    browser_setup_controller,
-    browser_warmup_controller,
-    browser_close_tabs_controller,
-)
 from app.features.browser.actions.state_store import load_browser_state, save_browser_state
 from app.features.sockstun import ensure_sockstun_installed, load_sockstun_config
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import check_proxy_ip_allowed
 from app.adb.client import ADBClient
-from app.features.my_telegram.controller import start_my_telegram_flow
+from app.features.my_telegram_local_browser.controller import run_local_browser_mytelegram_flow
 from app.features.session.controller import build_session
 
 
@@ -186,30 +181,7 @@ class CycleRunner:
                 self._record_cycle_outcome(result)
                 return result
 
-            # 4) Browser setup/warmup readiness
-            browser_ready, browser_reason = self._ensure_browser_ready(
-                backend=backend,
-                runtime_name=runtime_name,
-                serial=serial,
-            )
-            if not browser_ready:
-                result = CycleResult(
-                    status="failed",
-                    reason=browser_reason or "browser_ready_failed",
-                    attempts=attempts,
-                    failures=failures,
-                    hard_reset_used=hard_reset_used,
-                    runtime_instance=runtime_name,
-                    serial=serial,
-                    stop_reason=browser_reason or "browser_ready_failed",
-                )
-                self._record_cycle_outcome(result)
-                return result
-
-            # Best-effort browser tab cleanup before Telegram interactions.
-            self._cleanup_browser_tabs_before_telegram(backend=backend, serial=serial)
-
-            # 5) Telegram flow
+            # 4) Telegram flow
             tg_ok, tg_reason = self._run_telegram_flow(backend, runtime_name, serial)
             if tg_ok:
                 if last_proxy_line:
@@ -243,7 +215,7 @@ class CycleRunner:
                 self._record_cycle_outcome(result)
                 return result
 
-            if failures >= 10 and not hard_reset_used:
+            if failures >= 3 and not hard_reset_used:
                 self.logger.info("Reached 5 failures; performing one-time hard reset (clone fresh runtime).")
                 self._retire_runtime(backend, current_runtime)
                 runtime_name = None
@@ -256,129 +228,6 @@ class CycleRunner:
             self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
 
     # Internal helpers ----------------------------------------------------
-    def _ensure_browser_ready(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> Tuple[bool, Optional[str]]:
-        if not runtime_name:
-            return False, "browser_runtime_missing"
-        if not serial:
-            return False, "browser_no_adb_serial"
-        adb = getattr(backend, "adb", None)
-        if not adb:
-            return False, "browser_no_adb_client"
-
-        browser_state = load_browser_state(runtime_name, logger=self.logger.getChild("browser"))
-        browser_block = browser_state.get("browser") or {}
-        warmup_block = browser_block.get("warmup") or {}
-
-        configured = bool(browser_block.get("configured", False))
-        warmed_up = bool(warmup_block.get("is_warmed_up", False))
-
-        if configured and warmed_up:
-            self.logger.info("Browser already ready for runtime '%s' (configured + warmed_up).", runtime_name)
-            return True, None
-
-        setup_ok, setup_reason = self._ensure_browser_setup(
-            backend=backend,
-            runtime_name=runtime_name,
-            serial=serial,
-            configured=configured,
-        )
-        if not setup_ok:
-            return False, setup_reason or "browser_setup_failed"
-
-        warmup_ok, warmup_reason = self._ensure_browser_warmup(
-            backend=backend,
-            runtime_name=runtime_name,
-            serial=serial,
-            warmed_up=warmed_up,
-        )
-        if not warmup_ok:
-            return False, warmup_reason or "browser_warmup_failed"
-
-        return True, None
-
-    def _cleanup_browser_tabs_before_telegram(self, *, backend, serial: Optional[str]) -> None:
-        if not serial:
-            self.logger.warning("Browser tab cleanup skipped before Telegram: missing serial.")
-            return
-        try:
-            self.logger.info("Closing browser tabs before Telegram flow...")
-            ok = browser_close_tabs_controller(
-                adb=backend.adb,
-                serial=serial,
-                logger=self.logger.getChild("browser.tabs"),
-            )
-            if ok:
-                self.logger.info("Browser tab cleanup before Telegram completed.")
-            else:
-                self.logger.warning("Browser tab cleanup before Telegram not fully confirmed; continuing.")
-        except Exception as exc:
-            self.logger.warning("Browser tab cleanup before Telegram failed (non-fatal): %s", exc)
-
-    def _ensure_browser_setup(
-        self,
-        *,
-        backend,
-        runtime_name: str,
-        serial: str,
-        configured: bool,
-    ) -> Tuple[bool, Optional[str]]:
-        if configured:
-            self.logger.info("Browser setup already configured for runtime '%s'. Skipping setup.", runtime_name)
-            return True, None
-
-        self.logger.info("Browser setup missing for runtime '%s'. Running setup now...", runtime_name)
-        ok = browser_setup_controller(
-            adb=backend.adb,
-            serial=serial,
-            logger=self.logger.getChild("browser.setup"),
-            emulator_name=runtime_name,
-        )
-        if not ok:
-            self.logger.warning("Browser setup failed for runtime '%s'.", runtime_name)
-            return False, "browser_setup_failed"
-
-        state_after = load_browser_state(runtime_name, logger=self.logger.getChild("browser"))
-        if not bool((state_after.get("browser") or {}).get("configured", False)):
-            self.logger.warning(
-                "Browser setup returned success but state not marked configured for runtime '%s'.",
-                runtime_name,
-            )
-            return False, "browser_setup_state_not_persisted"
-        return True, None
-
-    def _ensure_browser_warmup(
-        self,
-        *,
-        backend,
-        runtime_name: str,
-        serial: str,
-        warmed_up: bool,
-    ) -> Tuple[bool, Optional[str]]:
-        if warmed_up:
-            self.logger.info("Browser warmup already complete for runtime '%s'. Skipping warmup.", runtime_name)
-            return True, None
-
-        self.logger.info("Browser warmup missing for runtime '%s'. Running warmup now...", runtime_name)
-        ok = browser_warmup_controller(
-            adb=backend.adb,
-            serial=serial,
-            logger=self.logger.getChild("browser.warmup"),
-            emulator_name=runtime_name,
-        )
-        if not ok:
-            self.logger.warning("Browser warmup failed for runtime '%s'.", runtime_name)
-            return False, "browser_warmup_failed"
-
-        state_after = load_browser_state(runtime_name, logger=self.logger.getChild("browser"))
-        warmup = ((state_after.get("browser") or {}).get("warmup") or {})
-        if not bool(warmup.get("is_warmed_up", False)):
-            self.logger.warning(
-                "Browser warmup returned success but state not marked warmed_up for runtime '%s'.",
-                runtime_name,
-            )
-            return False, "browser_warmup_state_not_persisted"
-        return True, None
-
     def _ensure_runtime(self, backend) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
         ok, info = backend.hard_reset_instance(
             name=None,
@@ -1015,17 +864,23 @@ class CycleRunner:
     # Outcome helpers ----------------------------------------------------
     def _handle_telegram_success(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> CycleResult:
         """
-        After Telegram login, attempt my.telegram, then session build based on session_type.
+        After Telegram login, run local desktop-browser my.telegram flow,
+        then session build based on session_type.
         """
         phone_key = self._current_phone_key()
-        mytg_logger = self.logger.getChild("my_telegram")
-        mytg_ok = start_my_telegram_flow(
+        local_logger = self.logger.getChild("my_telegram.local_browser")
+        self.logger.info("Switching to local browser my.telegram flow")
+        local_ok, local_reason = run_local_browser_mytelegram_flow(
             backend=backend,
             instance_name=runtime_name,
             adb=backend.adb if backend else None,
             serial=serial,
-            logger=mytg_logger,
+            logger=local_logger,
         )
+        if local_ok:
+            self.logger.info("Local browser flow success")
+        else:
+            self.logger.warning("Local browser flow failed: reason=%s", local_reason)
 
         session_type = self._current_session_type()
         session_ok = False
@@ -1048,7 +903,7 @@ class CycleRunner:
         except Exception:
             configured = False
 
-        if mytg_ok and configured and session_type == "pyrogram":
+        if local_ok and configured and session_type == "pyrogram":
             sess_logger = self.logger.getChild("session.pyrogram")
             session_ok, session_string, session_reason = build_session(
                 session_type="pyrogram",
@@ -1060,65 +915,64 @@ class CycleRunner:
             )
 
         if phone_key:
-            if mytg_ok:
-                if not configured:
-                    update_account_record(
-                        phone_key,
-                        {
-                            "state": "MYTG_API_FORM_PENDING",
-                            "preserve": True,
-                            "runtime_name": runtime_name,
-                            "partial_reason": "mytelegram_api_missing",
-                            "rescue_needed": True,
-                            "final_status": None,
-                            "telegram": {"logged_in": True},
-                            "my_telegram": {"configured": False},
-                        },
-                    )
-                elif session_ok and session_string:
-                    update_account_record(
-                        phone_key,
-                        {
-                            "state": "COMPLETE",
-                            "final_status": "COMPLETE",
-                            "preserve": True,
-                            "runtime_name": runtime_name,
-                            "partial_reason": None,
-                            "rescue_needed": False,
-                            "telegram": {"logged_in": True},
-                            "my_telegram": {"configured": True},
-                        },
-                    )
-                else:
-                    update_account_record(
-                        phone_key,
-                        {
-                            "state": "SESSION_PENDING",
-                            "preserve": True,
-                            "runtime_name": runtime_name,
-                            "partial_reason": session_reason or "session_not_generated",
-                            "rescue_needed": True,
-                            "final_status": None,
-                            "telegram": {"logged_in": True},
-                            "my_telegram": {"configured": True},
-                        },
-                    )
-            else:
+            if not local_ok:
                 update_account_record(
                     phone_key,
                     {
                         "state": "MYTG_PENDING",
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": "mytelegram_not_completed",
+                        "partial_reason": f"local_browser_failed:{local_reason or 'unknown'}",
                         "rescue_needed": True,
                         "final_status": None,
                         "telegram": {"logged_in": True},
                         "my_telegram": {"configured": False},
                     },
                 )
+            elif not configured:
+                update_account_record(
+                    phone_key,
+                    {
+                        "state": "MYTG_API_FORM_PENDING",
+                        "preserve": True,
+                        "runtime_name": runtime_name,
+                        "partial_reason": "mytelegram_api_missing",
+                        "rescue_needed": True,
+                        "final_status": None,
+                        "telegram": {"logged_in": True},
+                        "my_telegram": {"configured": False},
+                    },
+                )
+            elif session_ok and session_string:
+                update_account_record(
+                    phone_key,
+                    {
+                        "state": "COMPLETE",
+                        "final_status": "COMPLETE",
+                        "preserve": True,
+                        "runtime_name": runtime_name,
+                        "partial_reason": None,
+                        "rescue_needed": False,
+                        "telegram": {"logged_in": True},
+                        "my_telegram": {"configured": True},
+                    },
+                )
+            else:
+                update_account_record(
+                    phone_key,
+                    {
+                        "state": "SESSION_PENDING",
+                        "preserve": True,
+                        "runtime_name": runtime_name,
+                        "partial_reason": session_reason or "session_not_generated",
+                        "rescue_needed": True,
+                        "final_status": None,
+                        "telegram": {"logged_in": True},
+                        "my_telegram": {"configured": True},
+                    },
+                )
 
-        if mytg_ok and configured and session_ok and session_string:
+        if local_ok and configured and session_ok and session_string:
             return CycleResult(
                 status="success",
                 reason="pyrogram_session_complete",
@@ -1136,18 +990,22 @@ class CycleRunner:
                 mytelegram_ready=True,
             )
 
-        if mytg_ok and not configured:
+        if not local_ok:
+            reason = f"local_browser_failed:{local_reason or 'unknown'}"
+            account_state = "MYTG_PENDING"
+            partial_reason = reason
+        elif local_ok and not configured:
             reason = "telegram_ok_mytg_pending:mytelegram_api_missing"
             account_state = "MYTG_API_FORM_PENDING"
             partial_reason = "mytelegram_api_missing"
-        elif mytg_ok:
+        elif local_ok:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
             account_state = "SESSION_PENDING"
             partial_reason = (session_reason or "session_not_generated")
         else:
-            reason = "telegram_ok_mytg_pending"
+            reason = f"local_browser_failed:{local_reason or 'unknown'}"
             account_state = "MYTG_PENDING"
-            partial_reason = "mytelegram_not_completed"
+            partial_reason = reason
 
         return CycleResult(
             status="partial",
@@ -1163,7 +1021,7 @@ class CycleRunner:
             preserve_runtime=True,
             tg_logged_in=True,
             session_ready=False,
-            mytelegram_ready=mytg_ok,
+            mytelegram_ready=local_ok,
         )
 
     def _current_phone_key(self) -> Optional[str]:

@@ -4,7 +4,12 @@ from app.adb.client import ADBClient
 from app.features.fivesim import load_current_account_record, update_account_record
 from .start import enter_telegram
 from .phone_input import enter_phone_number
-from .code_verification import wait_for_code_screen, enter_sms_code_from_fivesim
+from .code_verification import (
+    wait_for_code_screen,
+    enter_sms_code_from_fivesim,
+    detect_email_prompt_snapshot,
+    hard_fail_email_prompt,
+)
 
 
 def start_controller(adb: ADBClient, serial: str | None, logger=None) -> tuple[bool, str | None]:
@@ -34,6 +39,27 @@ def start_controller(adb: ADBClient, serial: str | None, logger=None) -> tuple[b
             wait_ok,
             wait_reason or "none",
         )
+
+    if not wait_ok and wait_reason == "code_prompt_timeout":
+        email_detected, email_marker = detect_email_prompt_snapshot(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            attempts=2,
+            interval=0.8,
+        )
+        if email_detected:
+            if logger:
+                logger.info("telegram_email_prompt_detected_after_timeout_recheck marker=%s", email_marker)
+                logger.info("classified_next_page=email_prompt via %s", email_marker)
+            hard_fail_email_prompt(
+                phone_key=phone_key,
+                adb=adb,
+                serial=serial,
+                logger=logger,
+            )
+            return False, "email_prompt"
+
     hard_stop_reasons = {"email_prompt", "banned_number", "didnt_get_code"}
     if not wait_ok and wait_reason in hard_stop_reasons:
         return False, wait_reason

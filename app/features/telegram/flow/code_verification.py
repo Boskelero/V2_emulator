@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 import re
 import random
+import subprocess
 from app.adb.client import ADBClient
 from app.features.fivesim import (
     update_account_record,
@@ -21,6 +22,60 @@ from app.features.telegram.config import load_telegram_config
 from pathlib import Path
 
 
+EMAIL_PROMPT_MARKERS = [
+    "Add Email",
+    "Your email",
+    "Please enter your valid email address",
+    "Sign in with Google",
+    "Check Your Email",
+    "Please enter the code we have sent to your email",
+    "code we have sent to your email",
+    "Reset now via SMS",
+    "Email will be reset in",
+    "sent to your email",
+]
+
+
+def _safe_ui_dump(
+    adb: ADBClient,
+    serial: str | None,
+    *,
+    remote_path: str = "/sdcard/window_dump.xml",
+    logger=None,
+    shell_timeout: int = 8,
+) -> tuple[bool, str, str | None]:
+    """
+    Safe bounded UI dump that cannot block indefinitely.
+    Returns: (ok, xml_text, reason)
+    """
+    if not serial:
+        return False, "", "no_serial"
+
+    try:
+        adb.shell(f"uiautomator dump {remote_path}", device=serial, timeout=shell_timeout)
+    except subprocess.TimeoutExpired:
+        return False, "", "dump_timeout"
+    except Exception as exc:
+        reason = "dump_timeout" if "timed out" in str(exc).lower() else "dump_failed"
+        if logger:
+            logger.debug("safe ui dump failed at dump step: %s", exc)
+        return False, "", reason
+
+    try:
+        xml = adb.shell(f"cat {remote_path}", device=serial, timeout=shell_timeout) or ""
+    except subprocess.TimeoutExpired:
+        return False, "", "cat_timeout"
+    except Exception as exc:
+        reason = "cat_timeout" if "timed out" in str(exc).lower() else "cat_failed"
+        if logger:
+            logger.debug("safe ui dump failed at cat step: %s", exc)
+        return False, "", reason
+
+    if not xml.strip():
+        return False, "", "no_xml"
+    return True, xml, None
+
+
 def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> tuple[bool, str | None]:
     """
     Poll Telegram UI after phone submission.
@@ -33,14 +88,11 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         return False, "No ADB serial provided"
 
     timeout = 90  # allow more time for slow Telegram transitions
-    interval = 2.0
-    warmup = 3.0  # initial pause before polling
-    email_keys = [
-        "Add Email",
-        "Your email",
-        "Please enter your valid email address",
-        "Sign in with Google",
-    ]
+    warmup = 1.5  # faster first check for obvious email/reset screens
+    fast_interval = 1.0
+    slow_interval = 2.0
+    fast_poll_window = 15.0
+    email_keys = EMAIL_PROMPT_MARKERS
     banned_keys = [
         "This phone number is banned",
         "phone number is banned",
@@ -67,12 +119,48 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
 
     sms_request_tapped = False
     time.sleep(warmup)
+    started_at = time.time()
     end = time.time() + timeout
 
     while time.time() < end:
+        elapsed = time.time() - started_at
+        current_interval = fast_interval if elapsed <= fast_poll_window else slow_interval
+
         try:
-            adb.shell("uiautomator dump /sdcard/window_dump.xml", device=serial)
-            xml = adb.shell("cat /sdcard/window_dump.xml", device=serial) or ""
+            ok_dump, xml, dump_reason = _safe_ui_dump(
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                remote_path="/sdcard/window_dump.xml",
+                shell_timeout=8,
+            )
+            if not ok_dump:
+                if logger:
+                    logger.info("telegram_ui_dump_safe_failed reason=%s", dump_reason)
+                time.sleep(current_interval)
+                continue
+
+            xml_low = xml.lower()
+            if "check your email" in xml_low:
+                secondary = None
+                for marker in ("reset now via sms", "sign in with google", "sent to your email"):
+                    if marker in xml_low:
+                        secondary = marker
+                        break
+                if secondary:
+                    fast_marker = f"Check Your Email + {secondary}"
+                    _fail_and_move(
+                        phone_key,
+                        "email_prompt",
+                        adb=adb,
+                        serial=serial,
+                        logger=logger,
+                        uninstall=True,
+                    )
+                    if logger:
+                        logger.info("telegram_email_prompt_detected_fast marker=%s", fast_marker)
+                        logger.info("classified_next_page=email_prompt via %s", fast_marker)
+                    return False, "email_prompt"
 
             matched_email = _match_any(xml, email_keys)
             if matched_email:
@@ -160,7 +248,7 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         except Exception as exc:
             if logger:
                 logger.debug("code prompt check failed: %s", exc)
-        time.sleep(interval)
+        time.sleep(current_interval)
 
     update_account_record(
         phone_key,
@@ -183,10 +271,64 @@ def _fail(phone_key: str, reason: str) -> None:
 
 
 def _match_any(text: str, phrases: list[str]) -> str | None:
+    text_low = (text or "").lower()
     for p in phrases:
-        if p in text:
+        if (p or "").lower() in text_low:
             return p
     return None
+
+
+def detect_email_prompt_snapshot(
+    *,
+    adb: ADBClient,
+    serial: str | None,
+    logger=None,
+    attempts: int = 2,
+    interval: float = 0.8,
+) -> tuple[bool, str | None]:
+    """
+    Quick re-check helper for timeout edges:
+    detect email/reset screens that should be hard-failed as email_prompt.
+    """
+    if not serial:
+        return False, None
+    for _ in range(max(1, attempts)):
+        ok_dump, xml, dump_reason = _safe_ui_dump(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            remote_path="/sdcard/window_dump.xml",
+            shell_timeout=8,
+        )
+        if not ok_dump:
+            if logger:
+                logger.info("telegram_ui_dump_safe_failed reason=%s", dump_reason)
+            time.sleep(interval)
+            continue
+        matched = _match_any(xml, EMAIL_PROMPT_MARKERS)
+        if matched:
+            return True, matched
+        time.sleep(interval)
+    return False, None
+
+
+def hard_fail_email_prompt(
+    *,
+    phone_key: str | None,
+    adb: ADBClient | None,
+    serial: str | None,
+    logger=None,
+) -> None:
+    if logger:
+        logger.info("telegram_email_prompt_hard_failed phone_key=%s", phone_key)
+    _fail_and_move(
+        phone_key,
+        "email_prompt",
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        uninstall=True,
+    )
 
 
 def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> None:
