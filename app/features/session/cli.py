@@ -6,7 +6,12 @@ from app.features.session.controller import build_session
 from app.features.session.pyrogram import build_pyrogram_session
 from app.features.session.telethon import build_telethon_session
 from app.features.session.tdata import build_tdata
-from app.features.session.validator import validate_all_pyrogram_sessions, validate_pyrogram_session
+from app.features.session.validator import (
+    validate_all_pyrogram_sessions,
+    validate_all_telethon_sessions,
+    validate_pyrogram_session,
+    validate_telethon_session,
+)
 from app.features.fivesim.storage import load_current_account_record
 
 
@@ -22,6 +27,8 @@ class SessionMenu:
             print("3) Build TData")
             print("4) Validate Pyrogram session")
             print("5) Validate all Pyrogram sessions")
+            print("6) Validate Telethon session")
+            print("7) Validate all Telethon sessions")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -34,6 +41,10 @@ class SessionMenu:
                 self._validate_pyrogram()
             elif choice == "5":
                 self._validate_all_pyrogram()
+            elif choice == "6":
+                self._validate_telethon()
+            elif choice == "7":
+                self._validate_all_telethon()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -169,7 +180,7 @@ class SessionMenu:
             print(f"[!] Reason: {reason or 'unknown_error'}")
 
         if file_written:
-            print("[+] Validation file saved: validation.txt")
+            print("[+] Validation file saved: pyrogram_validation.txt")
 
     def _validate_all_pyrogram(self):
         logger = self.parent.logger.getChild("session.pyrogram.validate_all")
@@ -189,10 +200,61 @@ class SessionMenu:
         summary = validate_all_pyrogram_sessions(logger=logger, progress_callback=_progress)
         total = int(summary.get("total") or 0)
         if total == 0:
-            print("[-] No session folders found in sessions/.")
+            print("[-] No Pyrogram sessions found in sessions/.")
             return
 
         print("[+] Bulk validation complete.")
+        print(f"[+] Total: {total}")
+        print(f"[+] Valid: {int(summary.get('valid') or 0)}")
+        print(f"[-] Invalid: {int(summary.get('invalid') or 0)}")
+        print(f"[!] Error: {int(summary.get('error') or 0)}")
+
+    def _validate_telethon(self):
+        logger = self.parent.logger.getChild("session.telethon.validate")
+        payload, file_written = validate_telethon_session(logger=logger)
+        status = payload.get("status")
+        reason = payload.get("reason")
+
+        if status == "valid":
+            print("[+] Telethon session is valid.")
+            user_id = payload.get("user_id")
+            username = payload.get("username")
+            if user_id is not None:
+                print(f"[+] User ID: {user_id}")
+            if username:
+                print(f"[+] Username: {username}")
+        elif status == "invalid":
+            print("[-] Telethon session is invalid.")
+            print(f"[-] Reason: {reason or 'unauthorized'}")
+        else:
+            print("[!] Could not fully validate Telethon session.")
+            print(f"[!] Reason: {reason or 'unknown_error'}")
+
+        if file_written:
+            print("[+] Validation file saved: telethon_validation.txt")
+
+    def _validate_all_telethon(self):
+        logger = self.parent.logger.getChild("session.telethon.validate_all")
+
+        def _progress(event: str, phone_key: str, status: str | None, reason: str | None):
+            if event == "start":
+                print(f"[>] Validating {phone_key} ...")
+                return
+            if status == "valid":
+                print(f"[+] {phone_key} valid")
+                return
+            if status == "invalid":
+                print(f"[-] {phone_key} invalid")
+                return
+            print(f"[!] {phone_key} error: {reason or 'unknown_error'}")
+
+        summary = validate_all_telethon_sessions(logger=logger, progress_callback=_progress)
+        total = int(summary.get("total") or 0)
+        if total == 0:
+            print("[-] No Telethon sessions found in sessions/.")
+            return
+
+        print("[+] Bulk Telethon validation complete.")
         print(f"[+] Total: {total}")
         print(f"[+] Valid: {int(summary.get('valid') or 0)}")
         print(f"[-] Invalid: {int(summary.get('invalid') or 0)}")

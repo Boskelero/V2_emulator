@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+from app.features.session.event_loop import ensure_main_event_loop
 
 VALIDATION_EXPORT_ROOT = Path("sessions")
 
@@ -29,6 +31,35 @@ def validate_pyrogram_session(*, logger=None) -> tuple[dict, bool]:
     return payload, file_written
 
 
+def validate_telethon_session(*, logger=None) -> tuple[dict, bool]:
+    """
+    Validate current account's Telethon session.
+    Returns (validation_payload, validation_file_written).
+    """
+    account = load_current_account_record() or {}
+    phone_key = _resolve_phone_key(account)
+    payload = _validate_telethon_snapshot(account=account, logger=logger, phone_key=phone_key)
+
+    file_written = False
+    if phone_key:
+        _save_telethon_validation_payload(phone_key=phone_key, payload=payload, logger=logger)
+        export_dir = VALIDATION_EXPORT_ROOT / phone_key
+        file_written = _write_telethon_validation_status_file_for_dir(
+            export_dir=export_dir,
+            payload=payload,
+            logger=logger,
+        )
+        _update_meta_with_telethon_validation(
+            export_dir=export_dir,
+            payload=payload,
+            account=account,
+            phone_key=phone_key,
+            logger=logger,
+        )
+
+    return payload, file_written
+
+
 def validate_all_pyrogram_sessions(
     *,
     logger=None,
@@ -43,11 +74,10 @@ def validate_all_pyrogram_sessions(
 
     for session_dir in session_dirs:
         phone_key = session_dir.name
-        if callable(progress_callback):
-            progress_callback("start", phone_key, None, None)
-
         account = _load_account_snapshot_from_export(session_dir)
         if account is None:
+            if callable(progress_callback):
+                progress_callback("start", phone_key, None, None)
             payload = {
                 "status": "error",
                 "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -59,6 +89,14 @@ def validate_all_pyrogram_sessions(
             if callable(progress_callback):
                 progress_callback("done", phone_key, "error", payload["reason"])
             continue
+
+        if not _has_backend_session_string(account, backend="pyrogram"):
+            if logger:
+                logger.info("pyrogram_bulk_validation_skip_missing_session phone_key=%s", phone_key)
+            continue
+
+        if callable(progress_callback):
+            progress_callback("start", phone_key, None, None)
 
         payload = _validate_pyrogram_snapshot(account=account, logger=logger, phone_key=phone_key)
         existing_payload = account.get("pyrogram_validation") if isinstance(account.get("pyrogram_validation"), dict) else None
@@ -76,6 +114,78 @@ def validate_all_pyrogram_sessions(
 
         status = final_payload.get("status") or "error"
         reason = final_payload.get("reason")
+        results.append({"phone_key": phone_key, "status": status, "reason": reason})
+        if callable(progress_callback):
+            progress_callback("done", phone_key, status, reason)
+
+    summary = {
+        "total": len(results),
+        "valid": sum(1 for item in results if item.get("status") == "valid"),
+        "invalid": sum(1 for item in results if item.get("status") == "invalid"),
+        "error": sum(1 for item in results if item.get("status") == "error"),
+        "results": results,
+    }
+    return summary
+
+
+def validate_all_telethon_sessions(
+    *,
+    logger=None,
+    progress_callback: Callable[[str, str, Optional[str], Optional[str]], None] | None = None,
+) -> dict:
+    """
+    Validate all Telethon sessions found under sessions/<phone_key>/account.json.
+    Returns summary dict with per-account results.
+    """
+    session_dirs = list(_iter_session_account_dirs(VALIDATION_EXPORT_ROOT))
+    results: list[dict] = []
+
+    for session_dir in session_dirs:
+        phone_key = session_dir.name
+        account = _load_account_snapshot_from_export(session_dir)
+        if account is None:
+            if callable(progress_callback):
+                progress_callback("start", phone_key, None, None)
+            payload = {
+                "status": "error",
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+                "reason": "account_json_missing_or_invalid",
+            }
+            _write_telethon_validation_status_file_for_dir(export_dir=session_dir, payload=payload, logger=logger)
+            _update_meta_with_telethon_validation(
+                export_dir=session_dir,
+                payload=payload,
+                account=None,
+                phone_key=phone_key,
+                logger=logger,
+            )
+            results.append({"phone_key": phone_key, "status": "error", "reason": payload["reason"]})
+            if callable(progress_callback):
+                progress_callback("done", phone_key, "error", payload["reason"])
+            continue
+
+        if not _has_backend_session_string(account, backend="telethon"):
+            if logger:
+                logger.info("telethon_bulk_validation_skip_missing_session phone_key=%s", phone_key)
+            continue
+
+        if callable(progress_callback):
+            progress_callback("start", phone_key, None, None)
+
+        payload = _validate_telethon_snapshot(account=account, logger=logger, phone_key=phone_key)
+        account["telethon_validation"] = payload
+        _write_account_snapshot(session_dir=session_dir, account=account, logger=logger)
+        _write_telethon_validation_status_file_for_dir(export_dir=session_dir, payload=payload, logger=logger)
+        _update_meta_with_telethon_validation(
+            export_dir=session_dir,
+            payload=payload,
+            account=account,
+            phone_key=phone_key,
+            logger=logger,
+        )
+
+        status = payload.get("status") or "error"
+        reason = payload.get("reason")
         results.append({"phone_key": phone_key, "status": status, "reason": reason})
         if callable(progress_callback):
             progress_callback("done", phone_key, status, reason)
@@ -156,6 +266,98 @@ def _validate_pyrogram_snapshot(*, account: dict, logger=None, phone_key: str | 
             pass
 
 
+def _validate_telethon_snapshot(*, account: dict, logger=None, phone_key: str | None = None) -> dict:
+    checked_at = datetime.now(timezone.utc).isoformat()
+    resolved_phone_key = phone_key or _resolve_phone_key(account)
+    mt = account.get("my_telegram") or {}
+    api_id = mt.get("api_id")
+    api_hash = mt.get("api_hash")
+    session_string = (account.get("telethon") or {}).get("session_string")
+
+    if not resolved_phone_key:
+        return {"status": "error", "checked_at": checked_at, "reason": "missing_phone_key"}
+    if not session_string:
+        return {"status": "error", "checked_at": checked_at, "reason": "missing_session_string"}
+    if not api_id or not api_hash:
+        return {"status": "error", "checked_at": checked_at, "reason": "missing_api_credentials"}
+
+    if logger:
+        logger.info("telethon_validation_started phone_key=%s", resolved_phone_key)
+
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+    except Exception as exc:  # pragma: no cover - optional dep
+        return {
+            "status": "error",
+            "checked_at": checked_at,
+            "reason": f"telethon_missing:{exc}",
+        }
+
+    ensure_main_event_loop()
+    try:
+        payload = asyncio.run(
+            _validate_telethon_snapshot_async(
+                TelegramClient=TelegramClient,
+                StringSession=StringSession,
+                api_id=int(api_id),
+                api_hash=str(api_hash),
+                session_string=str(session_string),
+                checked_at=checked_at,
+                logger=logger,
+                phone_key=str(resolved_phone_key),
+            )
+        )
+    finally:
+        ensure_main_event_loop()
+    return payload
+
+
+async def _validate_telethon_snapshot_async(
+    *,
+    TelegramClient,
+    StringSession,
+    api_id: int,
+    api_hash: str,
+    session_string: str,
+    checked_at: str,
+    logger=None,
+    phone_key: str | None = None,
+) -> dict:
+    client = TelegramClient(StringSession(session_string), int(api_id), str(api_hash))
+    try:
+        await client.connect()
+        me = await client.get_me()
+        if not me:
+            return {
+                "status": "invalid",
+                "checked_at": checked_at,
+                "reason": "unauthorized",
+            }
+        return {
+            "status": "valid",
+            "checked_at": checked_at,
+            "reason": None,
+            "user_id": getattr(me, "id", None),
+            "username": getattr(me, "username", None),
+            "first_name": getattr(me, "first_name", None),
+        }
+    except Exception as exc:
+        status, reason = _classify_validation_error(exc)
+        if logger:
+            logger.warning("telethon_validation_failed phone_key=%s status=%s reason=%s", phone_key, status, reason)
+        return {
+            "status": status,
+            "checked_at": checked_at,
+            "reason": reason,
+        }
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
 def _save_validation_payload(*, phone_key: str, payload: dict, logger=None) -> None:
     try:
         update_account_record(phone_key, {"pyrogram_validation": payload})
@@ -164,6 +366,16 @@ def _save_validation_payload(*, phone_key: str, payload: dict, logger=None) -> N
     except Exception as exc:
         if logger:
             logger.warning("pyrogram_validation_save_failed phone_key=%s error=%s", phone_key, exc)
+
+
+def _save_telethon_validation_payload(*, phone_key: str, payload: dict, logger=None) -> None:
+    try:
+        update_account_record(phone_key, {"telethon_validation": payload})
+        if logger:
+            logger.info("telethon_validation_saved phone_key=%s status=%s", phone_key, payload.get("status"))
+    except Exception as exc:
+        if logger:
+            logger.warning("telethon_validation_save_failed phone_key=%s error=%s", phone_key, exc)
 
 
 def _write_validation_status_file_for_dir(*, export_dir: Path, payload: dict, logger=None) -> bool:
@@ -184,13 +396,41 @@ def _write_validation_status_file_for_dir(*, export_dir: Path, payload: dict, lo
             f"First Name: {first_name if first_name else 'none'}",
             "",
         ]
-        (export_dir / "validation.txt").write_text("\n".join(lines), encoding="utf-8")
+        (export_dir / "pyrogram_validation.txt").write_text("\n".join(lines), encoding="utf-8")
         if logger:
-            logger.info("pyrogram_validation_file_written path=%s", export_dir / "validation.txt")
+            logger.info("pyrogram_validation_file_written path=%s", export_dir / "pyrogram_validation.txt")
         return True
     except Exception as exc:
         if logger:
             logger.warning("pyrogram_validation_file_failed dir=%s error=%s", export_dir, exc)
+        return False
+
+
+def _write_telethon_validation_status_file_for_dir(*, export_dir: Path, payload: dict, logger=None) -> bool:
+    try:
+        export_dir.mkdir(parents=True, exist_ok=True)
+        status = payload.get("status") or "error"
+        checked_at = payload.get("checked_at") or datetime.now(timezone.utc).isoformat()
+        reason = payload.get("reason")
+        user_id = payload.get("user_id")
+        username = payload.get("username")
+        first_name = payload.get("first_name")
+        lines = [
+            f"Status: {status}",
+            f"Checked At: {checked_at}",
+            f"Reason: {reason if reason else 'none'}",
+            f"User ID: {user_id if user_id is not None else 'none'}",
+            f"Username: {username if username else 'none'}",
+            f"First Name: {first_name if first_name else 'none'}",
+            "",
+        ]
+        (export_dir / "telethon_validation.txt").write_text("\n".join(lines), encoding="utf-8")
+        if logger:
+            logger.info("telethon_validation_file_written path=%s", export_dir / "telethon_validation.txt")
+        return True
+    except Exception as exc:
+        if logger:
+            logger.warning("telethon_validation_file_failed dir=%s error=%s", export_dir, exc)
         return False
 
 
@@ -262,6 +502,47 @@ def _update_meta_with_validation(
             logger.warning("pyrogram_validation_meta_failed path=%s error=%s", meta_path, exc)
 
 
+def _update_meta_with_telethon_validation(
+    *,
+    export_dir: Path,
+    payload: dict,
+    account: dict | None,
+    phone_key: str,
+    logger=None,
+) -> None:
+    meta_path = export_dir / "meta.txt"
+    lines: list[str]
+    if meta_path.exists():
+        try:
+            lines = meta_path.read_text(encoding="utf-8").splitlines()
+        except Exception:
+            lines = []
+    else:
+        created_at = _resolve_created_at(account)
+        has_f2a = "yes" if _has_f2a(account) else "no"
+        lines = [
+            f"Phone: {phone_key}",
+            f"Session Types: {_resolve_session_types(account, fallback='Telethon')}",
+            f"Created At: {created_at}",
+            f"Has F2A: {has_f2a}",
+        ]
+
+    _upsert_meta_line(lines, "Last Telethon Validation Status", str(payload.get("status") or "error"))
+    _upsert_meta_line(
+        lines,
+        "Last Telethon Checked At",
+        str(payload.get("checked_at") or datetime.now(timezone.utc).isoformat()),
+    )
+
+    try:
+        meta_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if logger:
+            logger.info("telethon_validation_meta_written path=%s", meta_path)
+    except Exception as exc:
+        if logger:
+            logger.warning("telethon_validation_meta_failed path=%s error=%s", meta_path, exc)
+
+
 def _upsert_meta_line(lines: list[str], key: str, value: str) -> None:
     prefix = f"{key}:"
     for idx, line in enumerate(lines):
@@ -283,6 +564,13 @@ def _resolve_phone_key(account: dict | None) -> str | None:
     return None
 
 
+def _has_backend_session_string(account: dict | None, *, backend: str) -> bool:
+    if not isinstance(account, dict):
+        return False
+    block = account.get(backend)
+    return isinstance(block, dict) and bool(str(block.get("session_string") or "").strip())
+
+
 def _resolve_created_at(account: dict | None) -> str:
     if isinstance(account, dict):
         pyrogram = account.get("pyrogram")
@@ -290,7 +578,26 @@ def _resolve_created_at(account: dict | None) -> str:
             saved_at = pyrogram.get("session_saved_at")
             if saved_at:
                 return str(saved_at)
+        telethon = account.get("telethon")
+        if isinstance(telethon, dict):
+            saved_at = telethon.get("session_saved_at")
+            if saved_at:
+                return str(saved_at)
     return datetime.now(timezone.utc).isoformat()
+
+
+def _resolve_session_types(account: dict | None, *, fallback: str = "Pyrogram") -> str:
+    labels: list[str] = []
+    if isinstance(account, dict):
+        pyrogram = account.get("pyrogram")
+        if isinstance(pyrogram, dict) and pyrogram.get("session_string"):
+            labels.append("Pyrogram")
+        telethon = account.get("telethon")
+        if isinstance(telethon, dict) and telethon.get("session_string"):
+            labels.append("Telethon")
+    if not labels:
+        labels.append(fallback)
+    return ", ".join(labels)
 
 
 def _has_f2a(account: dict | None) -> bool:
@@ -315,8 +622,12 @@ def _classify_validation_error(exc: Exception) -> tuple[str, str]:
 
     invalid_markers = (
         "auth_key_unregistered",
+        "authkeyunregistered",
+        "auth key unregistered",
         "session_revoked",
+        "session revoked",
         "session_expired",
+        "session expired",
         "unauthorized",
         "auth key",
         "user_deactivated",
