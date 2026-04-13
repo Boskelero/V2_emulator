@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Tuple, Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+from app.features.session.exporter import export_pyrogram_session_bundle
 from app.features.session.telegram_code_flow import (
     fetch_telegram_login_code,
 )
@@ -42,11 +43,29 @@ def build_pyrogram_session(
     mt = account.get("my_telegram") or {}
     api_id = mt.get("api_id")
     api_hash = mt.get("api_hash")
+    export_phone_key = str(phone_key or str(phone_number or "").lstrip("+") or "")
 
     existing_session = (account.get("pyrogram") or {}).get("session_string")
     if existing_session:
         if logger:
             logger.info("Pyrogram session already exists for %s; skipping rebuild.", phone_key or "unknown")
+        if export_phone_key:
+            export_ok, export_dir, _, export_reason = export_pyrogram_session_bundle(
+                phone_key=export_phone_key,
+                session_string=str(existing_session),
+                account_snapshot=account,
+                logger=logger,
+            )
+            if not export_ok and logger:
+                logger.warning(
+                    "Pyrogram session export incomplete phone_key=%s dir=%s reason=%s",
+                    export_phone_key,
+                    export_dir,
+                    export_reason or "unknown",
+                )
+            if return_string:
+                return True, existing_session, (None if export_ok else "export_failed")
+            return True
         if return_string:
             return True, existing_session, None
         return True
@@ -139,6 +158,22 @@ def build_pyrogram_session(
     )
     if logger:
         logger.info("Pyrogram session built and saved for %s", phone_key)
+
+    account_snapshot = load_current_account_record() or account
+    export_ok, export_dir, _, export_reason = export_pyrogram_session_bundle(
+        phone_key=export_phone_key,
+        session_string=str(session_string),
+        account_snapshot=account_snapshot,
+        logger=logger,
+    )
+    if not export_ok and logger:
+        logger.warning(
+            "Pyrogram session export incomplete phone_key=%s dir=%s reason=%s",
+            phone_key,
+            export_dir,
+            export_reason or "unknown",
+        )
+
     if return_string:
-        return True, session_string, None
+        return True, session_string, (None if export_ok else "export_failed")
     return True

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.features.session.controller import build_session
 from app.features.session.pyrogram import build_pyrogram_session
 from app.features.session.telethon import build_telethon_session
@@ -58,9 +60,21 @@ class SessionMenu:
         )
         if ok and session_string:
             print("[+] Pyrogram session created and saved.")
+            print("[+] JSON updated.")
             current = load_current_account_record() or {}
             phone = current.get("phone_key") or current.get("phone_number") or "unknown"
             print(f"[+] Phone: {phone}")
+            if reason == "export_failed":
+                print("[!] Export files could not be fully created.")
+            else:
+                export_dir = Path("sessions") / str(phone)
+                print(f"[+] Export folder created: {export_dir.as_posix()}/")
+                if (export_dir / "pyrogram_session.txt").exists():
+                    print("[+] Session file saved: pyrogram_session.txt")
+                if (export_dir / "account.json").exists():
+                    print("[+] Account snapshot saved: account.json")
+                if (export_dir / "f2a.txt").exists():
+                    print("[+] F2A file saved: f2a.txt")
             return
 
         if reason in {"session_code_not_found", "clipboard_empty"}:
