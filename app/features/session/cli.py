@@ -6,6 +6,7 @@ from app.features.session.controller import build_session
 from app.features.session.pyrogram import build_pyrogram_session
 from app.features.session.telethon import build_telethon_session
 from app.features.session.tdata import build_tdata
+from app.features.session.validator import validate_all_pyrogram_sessions, validate_pyrogram_session
 from app.features.fivesim.storage import load_current_account_record
 
 
@@ -19,6 +20,8 @@ class SessionMenu:
             print("1) Build Pyrogram session")
             print("2) Build Telethon session")
             print("3) Build TData")
+            print("4) Validate Pyrogram session")
+            print("5) Validate all Pyrogram sessions")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -27,6 +30,10 @@ class SessionMenu:
                 self._telethon()
             elif choice == "3":
                 self._tdata()
+            elif choice == "4":
+                self._validate_pyrogram()
+            elif choice == "5":
+                self._validate_all_pyrogram()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -69,10 +76,12 @@ class SessionMenu:
             else:
                 export_dir = Path("sessions") / str(phone)
                 print(f"[+] Export folder created: {export_dir.as_posix()}/")
-                if (export_dir / "pyrogram_session.txt").exists():
-                    print("[+] Session file saved: pyrogram_session.txt")
+                if (export_dir / "pyrogram" / "session.txt").exists():
+                    print("[+] Session file saved: pyrogram/session.txt")
                 if (export_dir / "account.json").exists():
                     print("[+] Account snapshot saved: account.json")
+                if (export_dir / "meta.txt").exists():
+                    print("[+] Meta file saved: meta.txt")
                 if (export_dir / "f2a.txt").exists():
                     print("[+] F2A file saved: f2a.txt")
             return
@@ -89,4 +98,55 @@ class SessionMenu:
     def _tdata(self):
         logger = self.parent.logger.getChild("session.tdata")
         build_tdata(logger=logger)
+
+    def _validate_pyrogram(self):
+        logger = self.parent.logger.getChild("session.pyrogram.validate")
+        payload, file_written = validate_pyrogram_session(logger=logger)
+        status = payload.get("status")
+        reason = payload.get("reason")
+
+        if status == "valid":
+            print("[+] Pyrogram session is valid.")
+            user_id = payload.get("user_id")
+            username = payload.get("username")
+            if user_id is not None:
+                print(f"[+] User ID: {user_id}")
+            if username:
+                print(f"[+] Username: {username}")
+        elif status == "invalid":
+            print("[-] Pyrogram session is invalid.")
+            print(f"[-] Reason: {reason or 'unauthorized'}")
+        else:
+            print("[!] Could not fully validate Pyrogram session.")
+            print(f"[!] Reason: {reason or 'unknown_error'}")
+
+        if file_written:
+            print("[+] Validation file saved: validation.txt")
+
+    def _validate_all_pyrogram(self):
+        logger = self.parent.logger.getChild("session.pyrogram.validate_all")
+
+        def _progress(event: str, phone_key: str, status: str | None, reason: str | None):
+            if event == "start":
+                print(f"[>] Validating {phone_key} ...")
+                return
+            if status == "valid":
+                print(f"[+] {phone_key} valid")
+                return
+            if status == "invalid":
+                print(f"[-] {phone_key} invalid")
+                return
+            print(f"[!] {phone_key} error: {reason or 'unknown_error'}")
+
+        summary = validate_all_pyrogram_sessions(logger=logger, progress_callback=_progress)
+        total = int(summary.get("total") or 0)
+        if total == 0:
+            print("[-] No session folders found in sessions/.")
+            return
+
+        print("[+] Bulk validation complete.")
+        print(f"[+] Total: {total}")
+        print(f"[+] Valid: {int(summary.get('valid') or 0)}")
+        print(f"[-] Invalid: {int(summary.get('invalid') or 0)}")
+        print(f"[!] Error: {int(summary.get('error') or 0)}")
 

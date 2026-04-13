@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -24,12 +25,15 @@ def export_pyrogram_session_bundle(
         account = account_snapshot if isinstance(account_snapshot, dict) else (load_current_account_record() or {})
         export_dir = EXPORT_ROOT / str(phone_key)
         export_dir.mkdir(parents=True, exist_ok=True)
+        pyrogram_dir = export_dir / "pyrogram"
+        pyrogram_dir.mkdir(parents=True, exist_ok=True)
         if logger:
             logger.info("session_export_dir_created path=%s", export_dir)
+            logger.info("session_export_dir_created path=%s", pyrogram_dir)
 
-        (export_dir / "pyrogram_session.txt").write_text(str(session_string), encoding="utf-8")
+        (pyrogram_dir / "session.txt").write_text(str(session_string), encoding="utf-8")
         if logger:
-            logger.info("session_export_file_written file=pyrogram_session.txt")
+            logger.info("session_export_file_written file=pyrogram/session.txt")
 
         (export_dir / "account.json").write_text(
             json.dumps(account, ensure_ascii=False, indent=2),
@@ -45,6 +49,17 @@ def export_pyrogram_session_bundle(
             f2a_written = True
             if logger:
                 logger.info("session_export_file_written file=f2a.txt")
+
+        created_at = _resolve_created_at(account)
+        meta_content = (
+            f"Phone: {phone_key}\n"
+            f"Session Types: Pyrogram\n"
+            f"Created At: {created_at}\n"
+            f"Has F2A: {'yes' if f2a_written else 'no'}\n"
+        )
+        (export_dir / "meta.txt").write_text(meta_content, encoding="utf-8")
+        if logger:
+            logger.info("session_export_file_written file=meta.txt")
 
         return True, export_dir, f2a_written, None
     except Exception as exc:
@@ -71,3 +86,12 @@ def _extract_f2a_value(account: dict) -> Optional[str]:
         if text:
             return text
     return None
+
+
+def _resolve_created_at(account: dict) -> str:
+    pyrogram = account.get("pyrogram") if isinstance(account, dict) else None
+    if isinstance(pyrogram, dict):
+        saved_at = pyrogram.get("session_saved_at")
+        if saved_at:
+            return str(saved_at)
+    return datetime.now(timezone.utc).isoformat()
