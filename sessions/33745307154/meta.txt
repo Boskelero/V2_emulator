@@ -1,8 +1,0 @@
-Phone: 33745307154
-Session Types: Pyrogram, Telethon
-Created At: 2026-04-13T20:36:22.677533+00:00
-Has F2A: no
-Last Validation Status: valid
-Last Checked At: 2026-04-13T22:13:10.174821+00:00
-Last Telethon Validation Status: valid
-Last Telethon Checked At: 2026-04-13T22:11:55.204276+00:00

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from typing import Optional, Tuple
-
 from app.features.session.pyrogram import build_pyrogram_session
+from app.features.session.telethon import build_telethon_session
 
 
 def build_session(session_type: str = "pyrogram", *, logger=None, return_string: bool = False, adb=None, serial=None, backend=None):
@@ -15,6 +14,8 @@ def build_session(session_type: str = "pyrogram", *, logger=None, return_string:
     """
     if session_type == "pyrogram":
         return build_pyrogram_session(return_string=return_string, logger=logger, adb=adb, serial=serial, backend=backend)
+    if session_type == "telethon":
+        return build_telethon_session(return_string=return_string, logger=logger, adb=adb, serial=serial, backend=backend)
     # Placeholders for other types
     if logger:
         logger.info("Session build not implemented for type=%s", session_type)

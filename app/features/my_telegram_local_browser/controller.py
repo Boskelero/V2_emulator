@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import random
-import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
+from app.features.session.telegram_code_flow import fetch_telegram_login_code
 from app.features.my_telegram_local_browser.app_creator import (
     create_or_extract_app_credentials,
     ensure_apps_page,
@@ -20,9 +20,6 @@ from app.features.my_telegram_local_browser.browser_launcher import (
     launch_mytelegram_browser,
 )
 
-TELEGRAM_CHAT_OPEN_XY = (550, 490)
-TELEGRAM_CODE_MESSAGE_XY = (200, 1110)
-TELEGRAM_BACK_XY = (80, 155)
 BROWSER_STATE_DIR = Path("data/mytelegram_browser_state")
 
 
@@ -87,9 +84,20 @@ def run_local_browser_login_flow(
             )
             return False, confirm_reason or "confirmation_page_not_detected"
 
+        if _is_mytelegram_rate_limited(session.page):
+            if logger:
+                logger.warning("mytelegram_rate_limit_detected")
+                logger.info("mytelegram_retry_after=300s (recommended)")
+            _mark_local_browser_login_state(
+                phone_key=phone_key,
+                success=False,
+                reason="mytelegram_rate_limited",
+            )
+            return False, "mytelegram_rate_limited"
+
         if logger:
             logger.info("mytelegram_code_phase_started")
-        code = _resolve_confirmation_code(
+        code, code_reason = _resolve_confirmation_code(
             backend=backend,
             instance_name=instance_name,
             adb=adb,
@@ -98,8 +106,9 @@ def run_local_browser_login_flow(
             logger=logger,
         )
         if not code:
-            _mark_local_browser_login_state(phone_key=phone_key, success=False, reason="confirmation_code_unavailable")
-            return False, "confirmation_code_unavailable"
+            fail_reason = code_reason or "telegram_code_not_found"
+            _mark_local_browser_login_state(phone_key=phone_key, success=False, reason=fail_reason)
+            return False, fail_reason
 
         if logger:
             logger.info("mytelegram_extracted_code=%s", code)
@@ -234,155 +243,21 @@ def _resolve_confirmation_code(
     serial: str | None = None,
     phone_key: str,
     logger=None,
-) -> Optional[str]:
-    # 1) Immediate existing value in account.
-    existing = _load_code_from_account()
-    if existing:
-        if logger:
-            logger.info("local browser code source=account_cache")
-        return existing
-
-    # 2) Best-effort Telegram-side extraction reuse.
-    if adb and serial:
-        extracted = _try_extract_code_from_telegram_side(
-            backend=backend,
-            instance_name=instance_name,
-            adb=adb,
-            serial=serial,
-            phone_key=phone_key,
-            logger=logger,
-        )
-        if extracted:
-            return extracted
-
-    # 3) Poll account for code updates for a bounded wait.
-    end = time.time() + 90
-    while time.time() < end:
-        code = _load_code_from_account()
-        if code:
-            if logger:
-                logger.info("local browser code source=account_poll")
-            return code
-        time.sleep(3.0)
-
-    # 4) Manual fallback prompt (manual tool).
-    manual = input("Enter my.telegram confirmation code (or leave blank to cancel): ").strip()
-    if manual:
-        _persist_confirmation_code(phone_key=phone_key, code=manual)
-        if logger:
-            logger.info("local browser code source=manual_input")
-            logger.info("mytelegram_confirmation_code_saved source=manual_input")
-        return manual
-    return None
-
-
-def _load_code_from_account() -> Optional[str]:
-    account = load_current_account_record() or {}
-    mt = account.get("my_telegram") or {}
-    for key in ("confirmation_code", "sms_code"):
-        val = (mt.get(key) or account.get(key) or "").strip()
-        if val:
-            return val
-    return None
-
-
-def _try_extract_code_from_telegram_side(
-    *,
-    backend=None,
-    instance_name: str | None = None,
-    adb=None,
-    serial: str,
-    phone_key: str,
-    logger=None,
-) -> Optional[str]:
-    """
-    Coordinate-based Telegram-side extraction for local-browser my.telegram flow.
-    """
-    try:
-        from app.features.telegram.flow import mytelegram_code as tg_code
-    except Exception as exc:
-        if logger:
-            logger.debug("telegram code module unavailable: %s", exc)
-        return None
-
-    pkg = _resolve_telegram_package_for_code(adb=adb, serial=serial, logger=logger)
-    try:
-        ready = tg_code._ensure_telegram_foreground(  # type: ignore[attr-defined]
-            adb=adb,
-            serial=serial,
-            logger=logger,
-            backend=backend,
-            instance_name=instance_name,
-            package=pkg,
-        )
-        if not ready:
-            return None
-        tg_code._dismiss_common_popups(adb=adb, serial=serial, logger=logger)  # type: ignore[attr-defined]
-    except Exception as exc:
-        if logger:
-            logger.debug("telegram foreground prep failed: %s", exc)
-        return None
-
-    wait_before_copy = 6.0
+) -> tuple[Optional[str], Optional[str]]:
     if logger:
-        logger.info("mytelegram_wait_before_code_copy=%.1fs", wait_before_copy)
-    time.sleep(wait_before_copy)
-
-    for attempt in range(1, 3):
-        try:
-            if logger:
-                logger.info("mytelegram_open_chat_tap attempt=%s x=%s y=%s", attempt, TELEGRAM_CHAT_OPEN_XY[0], TELEGRAM_CHAT_OPEN_XY[1])
-            adb.shell(
-                f"input tap {TELEGRAM_CHAT_OPEN_XY[0]} {TELEGRAM_CHAT_OPEN_XY[1]}",
-                device=serial,
-                timeout=8,
-            )
-            time.sleep(random.uniform(1.2, 1.8))
-
-            if logger:
-                logger.info("mytelegram_copy_code_tap attempt=%s x=%s y=%s", attempt, TELEGRAM_CODE_MESSAGE_XY[0], TELEGRAM_CODE_MESSAGE_XY[1])
-            adb.shell(
-                f"input tap {TELEGRAM_CODE_MESSAGE_XY[0]} {TELEGRAM_CODE_MESSAGE_XY[1]}",
-                device=serial,
-                timeout=8,
-            )
-            time.sleep(1.0)
-
-            xml_after = _dump_telegram_xml(adb=adb, serial=serial, filename=f"tg_local_code_after_{attempt}.xml")
-            code_or_reason = _extract_confirmation_code_from_xml(xml_after)
-
-            if logger:
-                logger.info("mytelegram_back_to_chat_tap attempt=%s x=%s y=%s", attempt, TELEGRAM_BACK_XY[0], TELEGRAM_BACK_XY[1])
-            adb.shell(
-                f"input tap {TELEGRAM_BACK_XY[0]} {TELEGRAM_BACK_XY[1]}",
-                device=serial,
-                timeout=8,
-            )
-            time.sleep(0.9)
-        except Exception as exc:
-            if logger:
-                logger.debug("telegram code extract attempt=%s error=%s", attempt, exc)
-            code_or_reason = None
-        if code_or_reason:
-            _persist_confirmation_code(phone_key=phone_key, code=code_or_reason)
-            if logger:
-                logger.info("local browser code source=telegram_side attempt=%s", attempt)
-                logger.info("mytelegram_confirmation_code_saved source=telegram_copy")
-            return code_or_reason
-        time.sleep(1.2)
-    return None
-
-
-def _resolve_telegram_package_for_code(*, adb, serial: str, logger=None) -> str:
-    for pkg in ("org.telegram.messenger", "org.telegram.messenger.web"):
-        try:
-            out = adb.shell(f"pm list packages {pkg}", device=serial) or ""
-            if pkg in out:
-                return pkg
-        except Exception as exc:
-            if logger:
-                logger.debug("package probe failed pkg=%s error=%s", pkg, exc)
-    return "org.telegram.messenger"
+        logger.info("mytelegram_code_source=telegram_chat")
+    code, reason = fetch_telegram_login_code(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        logger=logger,
+    )
+    if not code:
+        return None, reason or "telegram_code_not_found"
+    _persist_confirmation_code(phone_key=phone_key, code=code)
+    if logger:
+        logger.info("mytelegram_confirmation_code_saved source=telegram_chat")
+    return code, None
 
 
 def _persist_confirmation_code(*, phone_key: str, code: str) -> None:
@@ -400,39 +275,17 @@ def _persist_confirmation_code(*, phone_key: str, code: str) -> None:
     )
 
 
-def _dump_telegram_xml(*, adb, serial: str, filename: str) -> str:
-    remote_path = f"/sdcard/{filename}"
-    adb.shell(f"uiautomator dump {remote_path}", device=serial, timeout=8)
-    return adb.shell(f"cat {remote_path}", device=serial, timeout=8) or ""
-
-
-def _extract_confirmation_code_from_xml(xml: str) -> Optional[str]:
-    if not xml:
-        return None
-    # Prefer numeric 5-8 digit tokens.
-    numeric = re.findall(r"\b(\d{5,8})\b", xml)
-    if numeric:
-        return numeric[0]
-
-    # Fallback to mixed alnum tokens.
-    tokens = re.findall(r"\b([A-Za-z0-9]{6,16})\b", xml)
-    blacklist = {
-        "telegram",
-        "messages",
-        "message",
-        "confirmation",
-        "code",
-        "login",
-        "settings",
-        "chats",
-    }
-    for token in tokens:
-        token_low = token.lower()
-        if token_low in blacklist:
-            continue
-        if any(ch.isdigit() for ch in token) and any(ch.isalpha() for ch in token):
-            return token
-    return None
+def _is_mytelegram_rate_limited(page) -> bool:
+    try:
+        text = (page.content() or "").lower()
+    except Exception:
+        return False
+    markers = (
+        "sorry, too many tries",
+        "please try again later",
+        "too many tries",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _log_post_login_signals(page, *, logger=None) -> None:

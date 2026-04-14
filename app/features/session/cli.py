@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.features.session.controller import build_session
 from app.features.session.pyrogram import build_pyrogram_session
 from app.features.session.telethon import build_telethon_session
 from app.features.session.tdata import build_tdata

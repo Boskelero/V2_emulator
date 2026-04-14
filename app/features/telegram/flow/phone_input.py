@@ -29,7 +29,9 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
         logger.info("5sim max price: %s", cfg.max_price_per_number)
     try:
         num = svc.buy_cheapest_number_within_limit(
+            country=cfg.default_country,
             product=cfg.default_product,
+            operator=cfg.default_operator,
             max_price=cfg.max_price_per_number,
             prefer_cheapest=cfg.prefer_cheapest,
             logger=logger,

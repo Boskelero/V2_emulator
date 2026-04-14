@@ -16,6 +16,7 @@ WAIT_BEFORE_INTERACTION_SECONDS = 6.5
 WAIT_AFTER_CHAT_TAP_SECONDS = 1.2
 WAIT_AFTER_LONG_PRESS_SECONDS = 1.0
 WAIT_AFTER_COPY_TAP_SECONDS = 0.8
+CHAT_MATCH_TERMS = ("telegram", "login code", "confirmation code")
 
 
 def fetch_telegram_login_code(
@@ -47,7 +48,7 @@ def fetch_telegram_login_code(
     for attempt in (1, 2):
         if logger:
             logger.info("session_code_flow_open_chat attempt=%s", attempt)
-        _open_service_notifications_chat(adb=adb, serial=serial, logger=logger)
+        _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
         if logger:
             logger.info("session_code_flow_chat_opened_wait=%.1fs", WAIT_AFTER_CHAT_TAP_SECONDS)
         time.sleep(WAIT_AFTER_CHAT_TAP_SECONDS)
@@ -121,11 +122,105 @@ def _long_press_code_message(*, adb, serial: str, logger=None) -> None:
         )
 
 
-def _open_service_notifications_chat(*, adb, serial: str, logger=None) -> None:
+def _open_telegram_service_chat(*, adb, serial: str, logger=None) -> None:
+    ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="chat_picker")
+    candidate = _find_telegram_chat_candidate(ui_xml)
+    if candidate:
+        bounds_raw, center_x, center_y = candidate
+        adb.shell(f"input tap {center_x} {center_y}", device=serial)
+        if logger:
+            logger.info("telegram_chat_detected bounds=%s", bounds_raw)
+            logger.info("session_code_flow_open_chat_tap x=%s y=%s", center_x, center_y)
+        return
+
+    if logger:
+        logger.warning("fallback_chat_tap_used")
     x, y = CHAT_TAP_XY
     adb.shell(f"input tap {x} {y}", device=serial)
     if logger:
         logger.info("session_code_flow_open_chat_tap x=%s y=%s", x, y)
+
+
+def _dump_ui_xml(*, adb, serial: str, logger=None, tag: str) -> str:
+    remote_path = f"/sdcard/session_code_flow_{tag}_{int(time.time())}.xml"
+    try:
+        adb.shell(f"uiautomator dump {remote_path}", device=serial)
+        return adb.shell(f"cat {remote_path}", device=serial) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("session_code_flow_ui_dump_failed tag=%s error=%s", tag, exc)
+        return ""
+
+
+def _find_telegram_chat_candidate(xml: str) -> tuple[str, int, int] | None:
+    if not xml:
+        return None
+    nodes = re.findall(r"<node\b[^>]*>", xml)
+    best: tuple[int, int, str, int, int] | None = None
+    # tuple payload: (score, area, bounds_raw, center_x, center_y)
+
+    for node in nodes:
+        bounds_raw = _extract_node_attr(node, "bounds")
+        bounds = _parse_bounds(bounds_raw)
+        if not bounds:
+            continue
+
+        text = html.unescape(_extract_node_attr(node, "text"))
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc"))
+        payload = " ".join(part for part in (text, content_desc) if part).strip()
+        payload_low = payload.lower()
+        if not payload_low:
+            continue
+
+        score = 0
+        if "telegram" in payload_low:
+            score += 100
+            if payload_low.strip() == "telegram":
+                score += 40
+        if "service notifications" in payload_low:
+            score += 90
+        if "login code" in payload_low:
+            score += 70
+        if "confirmation code" in payload_low:
+            score += 70
+        if re.search(r"\b\d{5,8}\b", payload_low):
+            score += 60
+        if not any(term in payload_low for term in CHAT_MATCH_TERMS):
+            continue
+        if score <= 0:
+            continue
+
+        x1, y1, x2, y2 = bounds
+        area = max(0, (x2 - x1)) * max(0, (y2 - y1))
+        center_x = (x1 + x2) // 2
+        center_y = (y1 + y2) // 2
+        candidate = (score, area, bounds_raw, center_x, center_y)
+        if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
+            best = candidate
+
+    if not best:
+        return None
+    return best[2], best[3], best[4]
+
+
+def _extract_node_attr(node: str, attr: str) -> str:
+    m = re.search(rf'{re.escape(attr)}="([^"]*)"', node)
+    return m.group(1) if m else ""
+
+
+def _parse_bounds(bounds_raw: str) -> tuple[int, int, int, int] | None:
+    if not bounds_raw:
+        return None
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_raw)
+    if not m:
+        return None
+    try:
+        x1, y1, x2, y2 = (int(m.group(i)) for i in range(1, 5))
+    except Exception:
+        return None
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
 
 
 def _tap_copy_button(*, adb, serial: str, logger=None) -> None:

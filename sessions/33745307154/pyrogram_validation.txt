@@ -1,6 +1,0 @@
-Status: valid
-Checked At: 2026-04-13T22:13:10.174821+00:00
-Reason: none
-User ID: 8660462039
-Username: none
-First Name: My

@@ -173,19 +173,27 @@ def validate_all_telethon_sessions(
             progress_callback("start", phone_key, None, None)
 
         payload = _validate_telethon_snapshot(account=account, logger=logger, phone_key=phone_key)
-        account["telethon_validation"] = payload
-        _write_account_snapshot(session_dir=session_dir, account=account, logger=logger)
-        _write_telethon_validation_status_file_for_dir(export_dir=session_dir, payload=payload, logger=logger)
-        _update_meta_with_telethon_validation(
-            export_dir=session_dir,
-            payload=payload,
-            account=account,
-            phone_key=phone_key,
-            logger=logger,
-        )
+        existing_payload = account.get("telethon_validation") if isinstance(account.get("telethon_validation"), dict) else None
+        final_payload = payload
 
-        status = payload.get("status") or "error"
-        reason = payload.get("reason")
+        if _is_telethon_missing_payload(payload) and _is_valid_payload(existing_payload):
+            final_payload = existing_payload or payload
+            if logger:
+                logger.warning("Skipping validation due to telethon_missing phone_key=%s", phone_key)
+        else:
+            account["telethon_validation"] = payload
+            _write_account_snapshot(session_dir=session_dir, account=account, logger=logger)
+            _write_telethon_validation_status_file_for_dir(export_dir=session_dir, payload=payload, logger=logger)
+            _update_meta_with_telethon_validation(
+                export_dir=session_dir,
+                payload=payload,
+                account=account,
+                phone_key=phone_key,
+                logger=logger,
+            )
+
+        status = final_payload.get("status") or "error"
+        reason = final_payload.get("reason")
         results.append({"phone_key": phone_key, "status": status, "reason": reason})
         if callable(progress_callback):
             progress_callback("done", phone_key, status, reason)
@@ -459,10 +467,10 @@ def _write_account_snapshot(*, session_dir: Path, account: dict, logger=None) ->
     try:
         path.write_text(json.dumps(account, ensure_ascii=False, indent=2), encoding="utf-8")
         if logger:
-            logger.info("pyrogram_validation_account_snapshot_written path=%s", path)
+            logger.info("session_validation_account_snapshot_written path=%s", path)
     except Exception as exc:
         if logger:
-            logger.warning("pyrogram_validation_account_snapshot_failed path=%s error=%s", path, exc)
+            logger.warning("session_validation_account_snapshot_failed path=%s error=%s", path, exc)
 
 
 def _update_meta_with_validation(
@@ -485,7 +493,7 @@ def _update_meta_with_validation(
         has_f2a = "yes" if _has_f2a(account) else "no"
         lines = [
             f"Phone: {phone_key}",
-            "Session Types: Pyrogram",
+            f"Session Types: {_resolve_session_types(account, fallback='Pyrogram')}",
             f"Created At: {created_at}",
             f"Has F2A: {has_f2a}",
         ]
@@ -661,6 +669,13 @@ def _is_pyrogram_missing_payload(payload: dict | None) -> bool:
         return False
     reason = str(payload.get("reason") or "").lower()
     return (payload.get("status") == "error") and ("pyrogram_missing" in reason)
+
+
+def _is_telethon_missing_payload(payload: dict | None) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    reason = str(payload.get("reason") or "").lower()
+    return (payload.get("status") == "error") and ("telethon_missing" in reason)
 
 
 def _is_valid_payload(payload: dict | None) -> bool:

@@ -16,7 +16,6 @@ from app.features.sockstun import ensure_sockstun_installed, load_sockstun_confi
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import check_proxy_ip_allowed
-from app.adb.client import ADBClient
 from app.features.my_telegram_local_browser.controller import run_local_browser_mytelegram_flow
 from app.features.session.controller import build_session
 
@@ -39,6 +38,16 @@ class CycleResult:
     session_ready: bool = False
     mytelegram_ready: bool = False
     extra: Dict[str, Any] = None
+
+
+HARD_STOP_REASONS = {
+    "email_prompt",
+    "banned_number",
+    "didnt_get_code",
+    "no_proxies",
+    "no_number",
+    "no_balance",
+}
 
 
 class CycleRunner:
@@ -70,6 +79,8 @@ class CycleRunner:
         attempts = 0
         failures = 0
         hard_reset_used = False
+        hard_reset_threshold = 3
+        post_reset_failure_limit = 3
         runtime_name = None
         serial = None
         last_proxy_line = None
@@ -164,6 +175,19 @@ class CycleRunner:
                     self.logger.warning("Proxy setup failed (%s); uninstalling Sockstun and retrying...", stop_reason)
                     self._uninstall_sockstun(backend, serial)
                     failures += 1
+                    if hard_reset_used and failures >= post_reset_failure_limit:
+                        result = CycleResult(
+                            status="failed",
+                            reason=f"{stop_reason}:retries_exhausted_after_hard_reset",
+                            attempts=attempts,
+                            failures=failures,
+                            hard_reset_used=hard_reset_used,
+                            runtime_instance=runtime_name,
+                            serial=serial,
+                            stop_reason="retries_exhausted_after_hard_reset",
+                        )
+                        self._record_cycle_outcome(result)
+                        return result
                     self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
                     continue
 
@@ -192,14 +216,28 @@ class CycleRunner:
                 result.hard_reset_used = hard_reset_used
                 result.runtime_instance = runtime_name
                 result.serial = serial
+                if result.status == "partial":
+                    self.logger.info(
+                        "Partial success reached (Telegram OK, MyTelegram failed) -> stopping cycle and returning to CLI"
+                    )
+                    if not result.stop_reason:
+                        result.stop_reason = "partial_success"
+                    self._record_cycle_outcome(result)
+                    return result
                 self._record_cycle_outcome(result)
                 return result
 
             failures += 1
             self.logger.info("Telegram flow failed (reason=%s). failure_count=%s", tg_reason, failures)
 
-            # Stop reasons we surface directly (no retries)
-            if tg_reason in {"no_proxies", "no_number", "no_balance"}:
+            if not tg_reason:
+                self.logger.warning("telegram returned empty reason; normalizing to unknown_telegram_failure")
+                tg_reason = "unknown_telegram_failure"
+
+            # HARD STOP REASONS (DO NOT RETRY)
+            if tg_reason in HARD_STOP_REASONS:
+                self.logger.warning("Hard stop triggered: %s", tg_reason)
+                self.logger.info("telegram_hard_fail_exit reason=%s", tg_reason)
                 result = CycleResult(
                     status="failed",
                     reason=tg_reason,
@@ -215,14 +253,31 @@ class CycleRunner:
                 self._record_cycle_outcome(result)
                 return result
 
-            if failures >= 3 and not hard_reset_used:
-                self.logger.info("Reached 5 failures; performing one-time hard reset (clone fresh runtime).")
+            if failures >= hard_reset_threshold and not hard_reset_used:
+                self.logger.info(
+                    "Reached %s failures; performing one-time hard reset (clone fresh runtime).",
+                    hard_reset_threshold,
+                )
                 self._retire_runtime(backend, current_runtime)
                 runtime_name = None
                 serial = None
                 hard_reset_used = True
                 failures = 0
                 continue
+
+            if hard_reset_used and failures >= post_reset_failure_limit:
+                result = CycleResult(
+                    status="failed",
+                    reason="retries_exhausted_after_hard_reset",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                    stop_reason="retries_exhausted_after_hard_reset",
+                )
+                self._record_cycle_outcome(result)
+                return result
 
             # Retry loop (keep current runtime; lower layers already cleaned apps/proxy line)
             self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
@@ -895,24 +950,19 @@ class CycleRunner:
 
         from app.features.fivesim.storage import update_account_record
 
-        record = None
-        api_id = None
-        api_hash = None
         configured = False
         try:
             from app.features.fivesim.storage import load_current_account_record
             record = load_current_account_record() or {}
             mt_block = record.get("my_telegram") or {}
-            api_id = mt_block.get("api_id")
-            api_hash = mt_block.get("api_hash")
-            configured = bool(api_id and api_hash)
+            configured = bool(mt_block.get("api_id") and mt_block.get("api_hash"))
         except Exception:
             configured = False
 
-        if local_ok and configured and session_type == "pyrogram":
-            sess_logger = self.logger.getChild("session.pyrogram")
+        if local_ok and configured:
+            sess_logger = self.logger.getChild(f"session.{session_type}")
             session_ok, session_string, session_reason = build_session(
-                session_type="pyrogram",
+                session_type=session_type,
                 logger=sess_logger,
                 return_string=True,
                 adb=backend.adb if backend else None,
@@ -981,7 +1031,7 @@ class CycleRunner:
         if local_ok and configured and session_ok and session_string:
             return CycleResult(
                 status="success",
-                reason="pyrogram_session_complete",
+                reason=f"{session_type}_session_complete",
                 attempts=0,
                 failures=0,
                 hard_reset_used=False,
@@ -1008,11 +1058,6 @@ class CycleRunner:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
             account_state = "SESSION_PENDING"
             partial_reason = (session_reason or "session_not_generated")
-        else:
-            reason = f"local_browser_failed:{local_reason or 'unknown'}"
-            account_state = "MYTG_PENDING"
-            partial_reason = reason
-
         return CycleResult(
             status="partial",
             reason=reason,
