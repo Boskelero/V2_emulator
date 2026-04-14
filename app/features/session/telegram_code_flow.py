@@ -8,15 +8,26 @@ from typing import Optional
 from app.features.telegram.config import load_telegram_config
 from app.features.telegram.flow.foreground import _ensure_telegram_foreground
 
-CHAT_TAP_XY = (550, 520)
-MESSAGE_LONG_PRESS_XY = (550, 1300)
 COPY_CODE_TAP_XY = (675, 155)
 LONG_PRESS_DURATION_MS = 800
 WAIT_BEFORE_INTERACTION_SECONDS = 6.5
 WAIT_AFTER_CHAT_TAP_SECONDS = 1.2
 WAIT_AFTER_LONG_PRESS_SECONDS = 1.0
 WAIT_AFTER_COPY_TAP_SECONDS = 0.8
-CHAT_MATCH_TERMS = ("telegram", "login code", "confirmation code")
+CHAT_MATCH_TERMS = (
+    "telegram",
+    "service notifications",
+    "login code",
+    "web login code",
+    "my.telegram.org",
+    "confirmation code",
+)
+HEADER_TEXT_TERMS = ("search chats", "chats", "contacts", "settings")
+CHAT_ROW_MIN_HEIGHT_PX = 90
+CHAT_ROW_MIN_WIDTH_PX = 260
+BUBBLE_MIN_HEIGHT_PX = 40
+BUBBLE_MIN_WIDTH_PX = 140
+LOGIN_CODE_TEXT_TERMS = ("web login code", "login code", "my.telegram.org", "confirmation code")
 
 
 def fetch_telegram_login_code(
@@ -48,7 +59,12 @@ def fetch_telegram_login_code(
     for attempt in (1, 2):
         if logger:
             logger.info("session_code_flow_open_chat attempt=%s", attempt)
-        _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
+        opened, open_reason = _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
+        if not opened:
+            if attempt == 1:
+                time.sleep(0.8)
+                continue
+            return None, open_reason or "telegram_service_chat_not_found"
         if logger:
             logger.info("session_code_flow_chat_opened_wait=%.1fs", WAIT_AFTER_CHAT_TAP_SECONDS)
         time.sleep(WAIT_AFTER_CHAT_TAP_SECONDS)
@@ -60,8 +76,14 @@ def fetch_telegram_login_code(
             return ui_code, None
 
         if logger:
+            logger.info("session_code_flow_falling_back_to_clipboard")
             logger.info("session_code_flow_long_press attempt=%s", attempt)
-        _long_press_code_message(adb=adb, serial=serial, logger=logger)
+        long_press_ok, long_press_reason = _long_press_code_message(adb=adb, serial=serial, logger=logger)
+        if not long_press_ok:
+            if attempt == 1:
+                time.sleep(0.8)
+                continue
+            return None, long_press_reason or "telegram_code_message_not_found"
         time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
 
         _tap_copy_button(adb=adb, serial=serial, logger=logger)
@@ -110,35 +132,44 @@ def fetch_confirmation_code_from_telegram_clipboard(
     )
 
 
-def _long_press_code_message(*, adb, serial: str, logger=None) -> None:
-    x, y = MESSAGE_LONG_PRESS_XY
+def _long_press_code_message(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
+    ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="message_picker")
+    candidate = _find_message_bubble_candidate(ui_xml)
+    if not candidate:
+        if logger:
+            logger.warning("session_code_flow_message_bubble_not_found")
+        return False, "telegram_code_message_not_found"
+
+    bounds_raw, x, y, payload = candidate
+    if logger:
+        logger.info("session_code_flow_message_bubble_detected bounds=%s", bounds_raw)
     adb.shell(f"input swipe {x} {y} {x} {y} {LONG_PRESS_DURATION_MS}", device=serial)
     if logger:
         logger.info(
-            "session_code_flow_message_long_press x=%s y=%s duration_ms=%s",
+            "session_code_flow_message_long_press x=%s y=%s duration_ms=%s text=%s",
             x,
             y,
             LONG_PRESS_DURATION_MS,
+            _preview(payload),
         )
+    return True, None
 
 
-def _open_telegram_service_chat(*, adb, serial: str, logger=None) -> None:
+def _open_telegram_service_chat(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
     ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="chat_picker")
-    candidate = _find_telegram_chat_candidate(ui_xml)
+    candidate = _find_telegram_chat_candidate(ui_xml, logger=logger)
     if candidate:
-        bounds_raw, center_x, center_y = candidate
+        bounds_raw, center_x, center_y, payload = candidate
         adb.shell(f"input tap {center_x} {center_y}", device=serial)
         if logger:
+            logger.info("telegram_chat_candidate_selected bounds=%s text=%s", bounds_raw, _preview(payload))
             logger.info("telegram_chat_detected bounds=%s", bounds_raw)
             logger.info("session_code_flow_open_chat_tap x=%s y=%s", center_x, center_y)
-        return
+        return True, None
 
     if logger:
-        logger.warning("fallback_chat_tap_used")
-    x, y = CHAT_TAP_XY
-    adb.shell(f"input tap {x} {y}", device=serial)
-    if logger:
-        logger.info("session_code_flow_open_chat_tap x=%s y=%s", x, y)
+        logger.warning("session_code_flow_service_chat_not_found")
+    return False, "telegram_service_chat_not_found"
 
 
 def _dump_ui_xml(*, adb, serial: str, logger=None, tag: str) -> str:
@@ -152,12 +183,15 @@ def _dump_ui_xml(*, adb, serial: str, logger=None, tag: str) -> str:
         return ""
 
 
-def _find_telegram_chat_candidate(xml: str) -> tuple[str, int, int] | None:
+def _find_telegram_chat_candidate(xml: str, logger=None) -> tuple[str, int, int, str] | None:
     if not xml:
         return None
     nodes = re.findall(r"<node\b[^>]*>", xml)
-    best: tuple[int, int, str, int, int] | None = None
-    # tuple payload: (score, area, bounds_raw, center_x, center_y)
+    best: tuple[int, int, str, int, int, str] | None = None
+    # tuple payload: (score, area, bounds_raw, center_x, center_y, payload)
+    screen_height = _estimate_screen_height(nodes)
+    header_cutoff = max(180, int(screen_height * 0.16)) if screen_height else 180
+    bottom_cutoff = int(screen_height * 0.92) if screen_height else 10_000
 
     for node in nodes:
         bounds_raw = _extract_node_attr(node, "bounds")
@@ -171,18 +205,46 @@ def _find_telegram_chat_candidate(xml: str) -> tuple[str, int, int] | None:
         payload_low = payload.lower()
         if not payload_low:
             continue
+        normalized = payload_low.strip()
+        if normalized in {"chats", "contacts", "settings"} or "search chats" in payload_low:
+            if logger:
+                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
 
         score = 0
+        x1, y1, x2, y2 = bounds
+        row_height = max(0, y2 - y1)
+        row_width = max(0, x2 - x1)
+        center_y = (y1 + y2) // 2
+        if y2 <= header_cutoff or center_y < header_cutoff:
+            if logger and "telegram" in payload_low:
+                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+        if y1 >= bottom_cutoff:
+            if logger and "telegram" in payload_low:
+                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+        if row_height < CHAT_ROW_MIN_HEIGHT_PX or row_width < CHAT_ROW_MIN_WIDTH_PX:
+            if logger and any(term in payload_low for term in ("telegram", "service notifications")):
+                logger.info("telegram_chat_candidate_rejected reason=not_chat_row text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+
         if "telegram" in payload_low:
             score += 100
             if payload_low.strip() == "telegram":
                 score += 40
         if "service notifications" in payload_low:
             score += 90
+        if "my.telegram.org" in payload_low:
+            score += 100
+        if "web login code" in payload_low:
+            score += 100
         if "login code" in payload_low:
             score += 70
         if "confirmation code" in payload_low:
             score += 70
+        if re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", payload_low):
+            score += 25
         if re.search(r"\b\d{5,8}\b", payload_low):
             score += 60
         if not any(term in payload_low for term in CHAT_MATCH_TERMS):
@@ -190,17 +252,69 @@ def _find_telegram_chat_candidate(xml: str) -> tuple[str, int, int] | None:
         if score <= 0:
             continue
 
-        x1, y1, x2, y2 = bounds
         area = max(0, (x2 - x1)) * max(0, (y2 - y1))
         center_x = (x1 + x2) // 2
-        center_y = (y1 + y2) // 2
-        candidate = (score, area, bounds_raw, center_x, center_y)
+        candidate = (score, area, bounds_raw, center_x, center_y, payload)
         if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
             best = candidate
 
     if not best:
         return None
-    return best[2], best[3], best[4]
+    return best[2], best[3], best[4], best[5]
+
+
+def _find_message_bubble_candidate(xml: str) -> tuple[str, int, int, str] | None:
+    if not xml:
+        return None
+    nodes = re.findall(r"<node\b[^>]*>", xml)
+    screen_height = _estimate_screen_height(nodes)
+    header_cutoff = max(180, int(screen_height * 0.16)) if screen_height else 180
+    bottom_cutoff = int(screen_height * 0.92) if screen_height else 10_000
+    best: tuple[int, int, str, int, int, str] | None = None
+
+    for node in nodes:
+        bounds_raw = _extract_node_attr(node, "bounds")
+        bounds = _parse_bounds(bounds_raw)
+        if not bounds:
+            continue
+        text = html.unescape(_extract_node_attr(node, "text"))
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc"))
+        payload = " ".join(part for part in (text, content_desc) if part).strip()
+        payload_low = payload.lower()
+        if not payload_low:
+            continue
+        if not any(term in payload_low for term in LOGIN_CODE_TEXT_TERMS):
+            continue
+
+        x1, y1, x2, y2 = bounds
+        width = max(0, x2 - x1)
+        height = max(0, y2 - y1)
+        center_y = (y1 + y2) // 2
+        if center_y < header_cutoff or y1 >= bottom_cutoff:
+            continue
+        if width < BUBBLE_MIN_WIDTH_PX or height < BUBBLE_MIN_HEIGHT_PX:
+            continue
+
+        score = 0
+        if "web login code" in payload_low:
+            score += 220
+        if "my.telegram.org" in payload_low:
+            score += 180
+        if "login code" in payload_low:
+            score += 140
+        extracted = _extract_confirmation_code(payload)
+        if extracted:
+            score += 200
+
+        area = width * height
+        center_x = (x1 + x2) // 2
+        candidate = (score, area, bounds_raw, center_x, center_y, payload)
+        if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
+            best = candidate
+
+    if not best:
+        return None
+    return best[2], best[3], best[4], best[5]
 
 
 def _extract_node_attr(node: str, attr: str) -> str:
@@ -221,6 +335,16 @@ def _parse_bounds(bounds_raw: str) -> tuple[int, int, int, int] | None:
     if x2 <= x1 or y2 <= y1:
         return None
     return x1, y1, x2, y2
+
+
+def _estimate_screen_height(nodes: list[str]) -> int:
+    max_y = 0
+    for node in nodes:
+        bounds = _parse_bounds(_extract_node_attr(node, "bounds"))
+        if not bounds:
+            continue
+        max_y = max(max_y, bounds[3])
+    return max_y
 
 
 def _tap_copy_button(*, adb, serial: str, logger=None) -> None:
@@ -260,30 +384,36 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
             _preview(" | ".join(candidates[:5])),
         )
 
-    login_codes: list[str] = []
-    fallback_codes: list[str] = []
-    all_codes: list[str] = []
+    for idx, value in enumerate(candidates):
+        low = value.lower()
+        if any(term in low for term in LOGIN_CODE_TEXT_TERMS):
+            if logger:
+                logger.info("session_code_flow_direct_text_match_found")
 
-    for value in candidates:
-        login_match = re.search(r"login code:\s*(\d{5})", value, flags=re.IGNORECASE)
-        if login_match:
-            code = login_match.group(1)
-            login_codes.append(code)
-            all_codes.append(code)
-            continue
+            direct = _extract_confirmation_code(value)
+            if direct:
+                if logger:
+                    logger.info("session_code_flow_direct_text_code_extracted=%s", direct)
+                return direct
 
-        fallback_match = re.search(r"\b(\d{5})\b", value)
-        if fallback_match:
-            code = fallback_match.group(1)
-            fallback_codes.append(code)
-            all_codes.append(code)
+            window = " ".join(candidates[idx: idx + 4])
+            nearby = _extract_confirmation_code(window)
+            if nearby:
+                if logger:
+                    logger.info("session_code_flow_direct_text_code_extracted=%s", nearby)
+                return nearby
 
-    selected = login_codes[-1] if login_codes else (fallback_codes[-1] if fallback_codes else None)
-    if logger and all_codes:
-        logger.info("session_code_flow_ui_codes_found=%s", ",".join(all_codes))
-    if logger and selected:
-        logger.info("session_code_flow_ui_code_selected=%s", selected)
-    return selected
+    joined = " ".join(candidates)
+    if any(term in joined.lower() for term in LOGIN_CODE_TEXT_TERMS):
+        if logger:
+            logger.info("session_code_flow_direct_text_match_found")
+        fallback = _extract_confirmation_code(joined)
+        if fallback:
+            if logger:
+                logger.info("session_code_flow_direct_text_code_extracted=%s", fallback)
+            return fallback
+
+    return None
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
@@ -418,13 +548,42 @@ def _parse_clipboard_from_dumpsys(text: str) -> Optional[str]:
 
 
 def _extract_confirmation_code(text: str) -> Optional[str]:
-    m = re.search(r"login code:\s*(\d{5})", text, flags=re.IGNORECASE)
-    if m:
-        return m.group(1)
+    if not text:
+        return None
+
+    patterns = [
+        r"(?:web\s+login\s+code|login\s+code|confirmation\s+code)\s*[:\-]?\s*([A-Za-z0-9]{5,40})",
+        r"(?:this is your login code)\s*[:\-]?\s*([A-Za-z0-9]{5,40})",
+        r"(?:my\.telegram\.org)[^\n\r]{0,120}?([A-Za-z0-9]{5,40})",
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, text, flags=re.IGNORECASE)
+        if not m:
+            continue
+        token = (m.group(1) or "").strip()
+        if _looks_like_web_login_token(token):
+            return token
+
+    if "login code" in text.lower() or "my.telegram.org" in text.lower():
+        for token in re.findall(r"\b([A-Za-z0-9]{6,40})\b", text):
+            if _looks_like_web_login_token(token):
+                return token
+
     m = re.search(r"\b(\d{5})\b", text)
     if m:
         return m.group(1)
     return None
+
+
+def _looks_like_web_login_token(token: str) -> bool:
+    raw = (token or "").strip()
+    if len(raw) < 5 or len(raw) > 40:
+        return False
+    if not raw.isalnum():
+        return False
+    has_alpha = any(ch.isalpha() for ch in raw)
+    has_digit = any(ch.isdigit() for ch in raw)
+    return has_alpha and has_digit
 
 
 def _cleanup_clipboard_candidate(value: str) -> Optional[str]:

@@ -1,5 +1,5 @@
 api_key = "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE4MDY5OTYzNjQsImlhdCI6MTc3NTQ2MDM2NCwicmF5IjoiOTBhM2M0NjA4ZmY0ZmU3OGUxOTdkYTkxOGZjN2M2ZGMiLCJzdWIiOjM4ODE1NzJ9.p2i_9AjR45aASj2dSr8HhMTKRq0Cec-_-GeKnKYyRSHJF4sXhmzeMMZ7h-YkOcXkNDhmD572Qs9-0piRyR0_DGPGnB5ewoNXE7hGfZrv-FTzKsDquNOSktD_VGWSTbHsPv1NSnJKKXIEkCiUl70DGAUlD_wLH-ZF1380qYjq62Z5ZMe4Xcrq6dORt9AZ7RHD8RhURk7LdH3YmiES23QxRP-ROYs6ZTmw8kNTGQshWsrC_YyWDvcf_oYKjcLXJcJtVjwzhcxIrfjSAa_EO_8WM_MfF1lsIdmPnJK_RhllAtIyt4JY_rZ9XWuJwGWJXZIEXpG4KXjBET9N96EGUX4Tag"            # or set FIVESIM_API_KEY in .env
-country = "usa"
+country = "netherlands"
 operator = "any"
 service = "telegram"
 base_url = "https://5sim.net"

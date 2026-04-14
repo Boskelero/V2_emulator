@@ -1091,6 +1091,48 @@ def _detect_telegram_home_markers(adb: ADBClient, serial: str, logger=None) -> b
     return found
 
 
+def _detect_post_login_continue_allow_marker(adb: ADBClient, serial: str, logger=None) -> str | None:
+    """
+    Detect common post-login popups (Continue/Allow) that indicate Telegram advanced
+    beyond the code-entry step.
+    """
+    code_markers = {
+        "enter code",
+        "verification code",
+        "confirmation code",
+        "login code",
+        "sms code",
+        "activation code",
+    }
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_post_login_popup.xml", device=serial)
+        xml = (adb.shell("cat /sdcard/tg_post_login_popup.xml", device=serial) or "").lower()
+    except Exception as exc:
+        if logger:
+            logger.debug("post-login popup detect failed: %s", exc)
+        return None
+
+    if any(marker in xml for marker in code_markers):
+        return None
+
+    if "continue" in xml:
+        return "continue_prompt"
+
+    allow_context = (
+        "telegram would like to" in xml
+        or "while using the app" in xml
+        or "only this time" in xml
+        or "don't allow" in xml
+        or ("notifications" in xml and "allow" in xml)
+        or ("contacts" in xml and "allow" in xml)
+        or ("photos" in xml and "allow" in xml)
+        or ("files and media" in xml and "allow" in xml)
+    )
+    if "allow" in xml and allow_context:
+        return "allow_prompt"
+    return None
+
+
 def _is_still_on_code_screen(adb: ADBClient, serial: str, logger=None) -> bool:
     markers = [
         "enter code",
@@ -1133,19 +1175,40 @@ def _detect_code_submission_error(adb: ADBClient, serial: str, logger=None) -> b
 
 
 def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: str | None = None, logger=None) -> bool:
+    def _mark_success(marker: str) -> bool:
+        if logger:
+            logger.info("telegram_post_code_success_marker=%s", marker)
+        if phone_key:
+            update_account_record(
+                phone_key,
+                {
+                    "status": "TG_LOGGED_IN",
+                    "state": "TG_LOGGED_IN",
+                    "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
+                },
+            )
+        return True
+
     _focus_code_field(adb, serial, logger)
     if not _type_code(adb, serial, code, logger):
         return False
 
     if logger:
         logger.info("telegram_code_submit: waiting for post-submit state transitions...")
+        logger.info("telegram_post_code_state_check_start")
 
     # Post-submit: prioritize real next-step surfaces before checking if code still exists in field.
     transition_deadline = time.time() + 8.0
     saw_code_screen = False
     while time.time() < transition_deadline:
         if _detect_profile_info(adb, serial, logger):
+            if logger:
+                logger.info("telegram_post_code_success_marker=profile_info")
             return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
+
+        popup_marker = _detect_post_login_continue_allow_marker(adb, serial, logger)
+        if popup_marker:
+            return _mark_success(popup_marker)
 
         if _detect_2fa_password(adb, serial, logger):
             _fail_and_move(
@@ -1159,16 +1222,7 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
             return False
 
         if _detect_telegram_home_markers(adb, serial, logger):
-            if phone_key:
-                update_account_record(
-                    phone_key,
-                    {
-                        "status": "TG_LOGGED_IN",
-                        "state": "TG_LOGGED_IN",
-                        "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-                    },
-                )
-            return True
+            return _mark_success("home_markers")
 
         if _detect_code_submission_error(adb, serial, logger):
             return False
@@ -1179,22 +1233,19 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
             # No code screen and no error marker usually means Telegram advanced.
             if logger:
                 logger.info("telegram_code_submit: code screen no longer visible; treating as successful advance.")
-            if phone_key:
-                update_account_record(
-                    phone_key,
-                    {
-                        "status": "TG_LOGGED_IN",
-                        "state": "TG_LOGGED_IN",
-                        "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-                    },
-                )
-            return True
+            return _mark_success("code_screen_gone")
 
         time.sleep(1.0)
 
     # Final checks after transition window.
     if _detect_profile_info(adb, serial, logger):
+        if logger:
+            logger.info("telegram_post_code_success_marker=profile_info")
         return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
+
+    popup_marker = _detect_post_login_continue_allow_marker(adb, serial, logger)
+    if popup_marker:
+        return _mark_success(popup_marker)
 
     if _detect_2fa_password(adb, serial, logger):
         _fail_and_move(
@@ -1208,84 +1259,56 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
         return False
 
     if _detect_telegram_home_markers(adb, serial, logger):
-        if phone_key:
-            update_account_record(
-                phone_key,
-                {
-                    "status": "TG_LOGGED_IN",
-                    "state": "TG_LOGGED_IN",
-                    "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-                },
-            )
-        return True
+        return _mark_success("home_markers")
 
     if saw_code_screen:
         # Diagnostic only. Absence of digits must not be treated as immediate failure.
         field_has_code = _verify_code_present(adb, serial, code, logger)
         if logger:
             logger.info("telegram_code_submit: still on code screen after wait; code_field_has_digits=%s", field_has_code)
-        if not field_has_code:
-            # Telegram can accept the code and clear the field right before transitioning.
-            # Give a brief grace window before declaring failure.
-            grace_deadline = time.time() + 3.0
-            while time.time() < grace_deadline:
-                if _detect_profile_info(adb, serial, logger):
-                    return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
+            logger.info("telegram_post_code_still_on_code_screen")
+        # Telegram can transition a bit late on some devices. Give a grace window
+        # even if the input field still shows digits.
+        grace_deadline = time.time() + 5.0
+        while time.time() < grace_deadline:
+            if _detect_profile_info(adb, serial, logger):
+                if logger:
+                    logger.info("telegram_post_code_success_marker=profile_info")
+                return _handle_profile_info(adb, serial, phone_key=phone_key, logger=logger)
 
-                if _detect_2fa_password(adb, serial, logger):
-                    _fail_and_move(
-                        phone_key,
-                        "ACCOUNT_REQUIRES_2FA_PASSWORD",
-                        adb=adb,
-                        serial=serial,
-                        logger=logger,
-                        uninstall=True,
+            popup_marker = _detect_post_login_continue_allow_marker(adb, serial, logger)
+            if popup_marker:
+                return _mark_success(popup_marker)
+
+            if _detect_2fa_password(adb, serial, logger):
+                _fail_and_move(
+                    phone_key,
+                    "ACCOUNT_REQUIRES_2FA_PASSWORD",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
+                return False
+
+            if _detect_telegram_home_markers(adb, serial, logger):
+                return _mark_success("home_markers")
+
+            if not _is_still_on_code_screen(adb, serial, logger):
+                if logger:
+                    logger.info(
+                        "telegram_code_submit: code screen disappeared during grace window; treating as success."
                     )
-                    return False
-
-                if _detect_telegram_home_markers(adb, serial, logger):
-                    if phone_key:
-                        update_account_record(
-                            phone_key,
-                            {
-                                "status": "TG_LOGGED_IN",
-                                "state": "TG_LOGGED_IN",
-                                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-                            },
-                        )
-                    return True
-
-                if not _is_still_on_code_screen(adb, serial, logger):
-                    if logger:
-                        logger.info(
-                            "telegram_code_submit: code field cleared and code screen disappeared during grace window; treating as success."
-                        )
-                    if phone_key:
-                        update_account_record(
-                            phone_key,
-                            {
-                                "status": "TG_LOGGED_IN",
-                                "state": "TG_LOGGED_IN",
-                                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-                            },
-                        )
-                    return True
-                time.sleep(0.8)
+                return _mark_success("code_screen_gone_grace")
+            time.sleep(0.8)
+        if logger:
+            logger.info("telegram_post_code_final_reason=sms_code_input_failed")
         return False
 
     # Ambiguous but no clear failure marker.
     if logger:
         logger.info("telegram_code_submit: ambiguous post-submit state without code screen; treating as success.")
-    if phone_key:
-        update_account_record(
-            phone_key,
-            {
-                "status": "TG_LOGGED_IN",
-                "state": "TG_LOGGED_IN",
-                "telegram": {"logged_in": True, "code_received": True, "code_submitted": True},
-            },
-        )
-    return True
+    return _mark_success("ambiguous_no_code_screen")
 
 
 def _fail_and_move(phone_key: str | None, reason: str, *, adb: ADBClient | None, serial: str | None, logger=None, uninstall: bool = False) -> None:

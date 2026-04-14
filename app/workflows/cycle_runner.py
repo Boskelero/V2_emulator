@@ -154,6 +154,7 @@ class CycleRunner:
                 stop_reason = proxy_reason or "proxy_failed"
                 # Treat ip_verify_failed and proxy_consumed as recoverable; no_proxies is terminal.
                 if stop_reason == "no_proxies":
+                    self.logger.warning("proxy_stage_terminal_no_proxies")
                     print("No proxies left in proxy-list.txt. Please add more proxies.")
                     result = CycleResult(
                         status="failed",
@@ -169,22 +170,36 @@ class CycleRunner:
                     return result
 
                 if stop_reason in {"ip_verify_failed", "proxy_consumed", "proxy_failed", "proxy_blocked"}:
-                    self.logger.warning("Proxy setup failed (%s); uninstalling Sockstun and retrying...", stop_reason)
-                    self._uninstall_sockstun(backend, serial)
+                    self.logger.warning("Proxy setup failed (%s); resetting apps and retrying...", stop_reason)
+                    self.logger.info("app_reset_after_proxy_failure")
+                    self._reset_apps_after_failed_attempt(backend, serial)
+                    self.logger.info("app_reset_after_proxy_failure_done")
                     failures += 1
-                    if hard_reset_used and failures >= post_reset_failure_limit:
+                    remaining_proxies = self._count_remaining_proxies()
+                    self.logger.info("proxy_list_remaining_count=%s", remaining_proxies)
+                    if remaining_proxies <= 0:
+                        self.logger.warning("proxy_stage_terminal_no_proxies")
+                        print("No proxies left in proxy-list.txt. Please add more proxies.")
                         result = CycleResult(
                             status="failed",
-                            reason=f"{stop_reason}:retries_exhausted_after_hard_reset",
+                            reason="no_proxies",
                             attempts=attempts,
                             failures=failures,
                             hard_reset_used=hard_reset_used,
                             runtime_instance=runtime_name,
                             serial=serial,
-                            stop_reason="retries_exhausted_after_hard_reset",
+                            stop_reason="no_proxies",
                         )
                         self._record_cycle_outcome(result)
                         return result
+                    if hard_reset_used and failures >= post_reset_failure_limit:
+                        self.logger.warning(
+                            "proxy_failure_but_proxies_remain continuing reason=%s failure_count=%s threshold=%s",
+                            stop_reason,
+                            failures,
+                            post_reset_failure_limit,
+                        )
+                        self.logger.info("proxy_stage_not_stopping_job")
                     self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
                     continue
 
@@ -251,6 +266,10 @@ class CycleRunner:
                 return result
 
             self.logger.warning("telegram_stage_retryable_failure reason=%s", tg_reason)
+
+            self.logger.info("app_reset_after_telegram_failure")
+            self._reset_apps_after_failed_attempt(backend, serial)
+            self.logger.info("app_reset_after_telegram_failure_done")
 
             if failures >= hard_reset_threshold and not hard_reset_used:
                 self.logger.warning(
@@ -451,6 +470,16 @@ class CycleRunner:
             path.write_text("\n".join(new_lines) + ("\n" if new_lines else ""), encoding="utf-8")
         except Exception:
             pass
+
+    def _count_remaining_proxies(self) -> int:
+        try:
+            cfg = load_sockstun_config()
+            path = cfg.proxy_list_path
+            if not path.exists():
+                return 0
+            return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        except Exception:
+            return 0
 
     def _wait_for_runtime_ready(self, backend, serial: Optional[str], timeout: int = 90, interval: int = 3) -> Tuple[bool, str, Optional[str]]:
         """
@@ -667,6 +696,7 @@ class CycleRunner:
                 "Attempting one-time ADB recovery (kill-server/start-server + quick probe)...",
                 serial,
             )
+            self.logger.info("runtime_recovery_bound_serial=%s", serial)
             kill_rc, kill_out, kill_err = _run_plain([adb_path, "kill-server"], t=8)
             start_rc, start_out, start_err = _run_plain([adb_path, "start-server"], t=12)
             self.logger.info(
@@ -696,13 +726,12 @@ class CycleRunner:
 
             probe_serial = serial
             if devices_after and probe_serial not in devices_after:
-                probe_serial = devices_after[0]
-                self.logger.info(
-                    "Runtime readiness recovery switching serial probe from %s to %s",
+                seen_serial = ",".join(devices_after)
+                self.logger.warning(
+                    "runtime_recovery_refused_serial_switch expected=%s seen=%s",
                     serial,
-                    probe_serial,
+                    seen_serial,
                 )
-                serial = probe_serial
 
             recovered_ok, recovered_reason = _quick_shell_probe(probe_serial, probe_timeout=18, probe_interval=2)
             if recovered_ok:
@@ -712,6 +741,7 @@ class CycleRunner:
                     recovered_reason,
                 )
                 return True, recovered_reason, probe_serial
+            self.logger.warning("runtime_recovery_failed_original_serial serial=%s", serial)
 
         self.logger.warning(
             "Runtime not ready after %ss serial=%s "
@@ -854,6 +884,38 @@ class CycleRunner:
             backend.adb.shell(f"pm uninstall {pkg}", device=serial)
         except Exception:
             pass
+
+    def _uninstall_telegram(self, backend, serial: Optional[str]) -> None:
+        if not serial:
+            try:
+                devices = backend.adb.devices()
+                serial = devices[0] if devices else None
+            except Exception:
+                serial = None
+        if not serial:
+            return
+        try:
+            cfg = load_telegram_config()
+            candidates = [
+                cfg.package or "org.telegram.messenger",
+                "org.telegram.messenger",
+                "org.telegram.messenger.web",
+            ]
+            seen = set()
+            for pkg in candidates:
+                if not pkg or pkg in seen:
+                    continue
+                seen.add(pkg)
+                try:
+                    backend.adb.shell(f"pm uninstall {pkg}", device=serial)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _reset_apps_after_failed_attempt(self, backend, serial: Optional[str]) -> None:
+        self._uninstall_sockstun(backend, serial)
+        self._uninstall_telegram(backend, serial)
 
     def _persist_proxy_to_account(self, proxy_line: str) -> None:
         try:
