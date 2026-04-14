@@ -86,7 +86,18 @@ def run_local_browser_login_flow(
 
         if _is_mytelegram_rate_limited(session.page):
             if logger:
-                logger.warning("mytelegram_rate_limit_detected")
+                logger.warning("mytelegram_rate_limit_detected stage=post_confirmation")
+                logger.info("mytelegram_retry_after=300s (recommended)")
+            _mark_local_browser_login_state(
+                phone_key=phone_key,
+                success=False,
+                reason="mytelegram_rate_limited",
+            )
+            return False, "mytelegram_rate_limited"
+
+        if _is_mytelegram_rate_limited(session.page):
+            if logger:
+                logger.warning("mytelegram_rate_limit_detected stage=pre_code_phase")
                 logger.info("mytelegram_retry_after=300s (recommended)")
             _mark_local_browser_login_state(
                 phone_key=phone_key,

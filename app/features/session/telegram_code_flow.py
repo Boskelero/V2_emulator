@@ -6,7 +6,7 @@ import html
 from typing import Optional
 
 from app.features.telegram.config import load_telegram_config
-from app.features.telegram.flow.mytelegram_code import _ensure_telegram_foreground
+from app.features.telegram.flow.foreground import _ensure_telegram_foreground
 
 CHAT_TAP_XY = (550, 520)
 MESSAGE_LONG_PRESS_XY = (550, 1300)

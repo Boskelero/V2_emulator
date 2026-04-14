@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from app.adb.client import ADBClient
 from app.features.fivesim import load_current_account_record, update_account_record
 from .start import enter_telegram
@@ -7,8 +9,6 @@ from .phone_input import enter_phone_number
 from .code_verification import (
     wait_for_code_screen,
     enter_sms_code_from_fivesim,
-    detect_email_prompt_snapshot,
-    hard_fail_email_prompt,
 )
 
 
@@ -40,28 +40,11 @@ def start_controller(adb: ADBClient, serial: str | None, logger=None) -> tuple[b
             wait_reason or "none",
         )
 
-    if not wait_ok and wait_reason == "code_prompt_timeout":
-        email_detected, email_marker = detect_email_prompt_snapshot(
-            adb=adb,
-            serial=serial,
-            logger=logger,
-            attempts=2,
-            interval=0.8,
-        )
-        if email_detected:
-            if logger:
-                logger.info("telegram_email_prompt_detected_after_timeout_recheck marker=%s", email_marker)
-                logger.info("classified_next_page=email_prompt via %s", email_marker)
-            hard_fail_email_prompt(
-                phone_key=phone_key,
-                adb=adb,
-                serial=serial,
-                logger=logger,
-            )
-            return False, "email_prompt"
-
-    hard_stop_reasons = {"email_prompt", "banned_number", "didnt_get_code"}
+    hard_stop_reasons = {"email_prompt", "banned_number", "didnt_get_code", "code_prompt_timeout"}
     if not wait_ok and wait_reason in hard_stop_reasons:
+        if wait_reason == "code_prompt_timeout" and logger:
+            logger.warning("telegram_code_prompt_timeout_fast_fail")
+            logger.info("telegram_returning_reason=code_prompt_timeout")
         return False, wait_reason
 
     snapshot = _sms_phase_snapshot(phone_key=phone_key, provided_order_id=order_id)
@@ -107,6 +90,7 @@ def start_controller(adb: ADBClient, serial: str | None, logger=None) -> tuple[b
         status="TG_LOGGED_IN",
         telegram_patch={"phone_entered": True, "code_requested": True, "code_received": True, "logged_in": True},
     )
+    _run_post_login_cleanup(adb=adb, serial=serial, logger=logger)
     return True, None
 
 
@@ -141,3 +125,28 @@ def _mark_tg_progress(*, phone_key: str | None, status: str, telegram_patch: dic
         update_account_record(phone_key, updates)
     except Exception:
         pass
+
+
+def _run_post_login_cleanup(*, adb: ADBClient, serial: str | None, logger=None) -> None:
+    if not serial:
+        return
+    if logger:
+        logger.info("telegram_post_login_cleanup_start")
+        logger.info("telegram_post_login_cleanup_wait=30s")
+    try:
+        time.sleep(30.0)
+        adb.shell("input tap 850 1430", device=serial)
+        if logger:
+            logger.info("telegram_post_login_cleanup_tap_continue")
+        adb.shell("input tap 820 1100", device=serial)
+        if logger:
+            logger.info("telegram_post_login_cleanup_tap_allow_1")
+        time.sleep(3.0)
+        adb.shell("input tap 820 1100", device=serial)
+        if logger:
+            logger.info("telegram_post_login_cleanup_tap_allow_2")
+        if logger:
+            logger.info("telegram_post_login_cleanup_done")
+    except Exception as exc:
+        if logger:
+            logger.warning("telegram_post_login_cleanup_failed error=%s", exc)

@@ -592,6 +592,8 @@ def enter_sms_code_from_fivesim(
     end = time.time() + timeout
     last_status = None
     poll_attempt = 0
+    received_without_code_started_at: float | None = None
+    received_without_code_timeout = 25.0
 
     while time.time() < end:
         poll_attempt += 1
@@ -693,6 +695,42 @@ def enter_sms_code_from_fivesim(
             return False, "sms_code_input_failed"
 
         status_upper = (order.status or "").upper()
+        if status_upper == "RECEIVED" and sms_count == 0:
+            if received_without_code_started_at is None:
+                received_without_code_started_at = time.time()
+                if logger:
+                    logger.info(
+                        "sms_received_without_code_wait_started order_id=%s timeout=%.0fs",
+                        order_id,
+                        received_without_code_timeout,
+                    )
+            elapsed_received = time.time() - received_without_code_started_at
+            if logger:
+                logger.info(
+                    "sms_received_without_code_elapsed order_id=%s elapsed=%.1fs",
+                    order_id,
+                    elapsed_received,
+                )
+            if elapsed_received >= received_without_code_timeout:
+                if logger:
+                    logger.warning(
+                        "sms_received_without_code_timeout order_id=%s elapsed=%.1fs timeout=%.0fs",
+                        order_id,
+                        elapsed_received,
+                        received_without_code_timeout,
+                    )
+                _fail_and_move(
+                    phone_key,
+                    "sms_received_without_code_timeout",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
+                return False, "sms_received_without_code_timeout"
+        else:
+            received_without_code_started_at = None
+
         if status_upper in {"CANCELED", "CANCELLED", "BANNED"}:
             reason = f"sms_order_{status_upper.lower()}"
             _fail_and_move(phone_key, reason, adb=adb, serial=serial, logger=logger, uninstall=True)

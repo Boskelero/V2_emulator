@@ -41,9 +41,6 @@ class CycleResult:
 
 
 HARD_STOP_REASONS = {
-    "email_prompt",
-    "banned_number",
-    "didnt_get_code",
     "no_proxies",
     "no_number",
     "no_balance",
@@ -253,7 +250,15 @@ class CycleRunner:
                 self._record_cycle_outcome(result)
                 return result
 
+            self.logger.warning("telegram_stage_retryable_failure reason=%s", tg_reason)
+
             if failures >= hard_reset_threshold and not hard_reset_used:
+                self.logger.warning(
+                    "telegram_stage_hard_reset_triggered reason=%s failure_count=%s threshold=%s",
+                    tg_reason,
+                    failures,
+                    hard_reset_threshold,
+                )
                 self.logger.info(
                     "Reached %s failures; performing one-time hard reset (clone fresh runtime).",
                     hard_reset_threshold,
@@ -960,6 +965,9 @@ class CycleRunner:
             configured = False
 
         if local_ok and configured:
+            self.logger.info("session_build_delay_start wait=30s")
+            time.sleep(30)
+            self.logger.info("session_build_start")
             sess_logger = self.logger.getChild(f"session.{session_type}")
             session_ok, session_string, session_reason = build_session(
                 session_type=session_type,
