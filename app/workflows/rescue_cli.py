@@ -181,7 +181,7 @@ class RescueMenu:
 
     def _handle_session_build(self, data, backend, runtime_name, serial):
         logger = self.parent.logger.getChild("rescue.session")
-        session_type = data.get("session_type") or "pyrogram"
+        session_type = data.get("session_type") or "both"
         ok, session_string, session_reason = build_session(
             session_type=session_type, logger=logger, return_string=True, adb=backend.adb, serial=serial, backend=backend
         )

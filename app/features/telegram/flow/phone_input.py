@@ -49,7 +49,7 @@ def enter_phone_number(adb: ADBClient, serial: str | None, logger=None):
     # 2) Create/update account record
     current_job = load_current_job_record() or {}
     job_id = current_job.get("id")
-    session_type = (current_job.get("session_type") or "pyrogram") if current_job else "pyrogram"
+    session_type = (current_job.get("session_type") or "both") if current_job else "both"
 
     tg_pkg = load_telegram_config().package
 

@@ -25,7 +25,7 @@ class JobService:
         name: str,
         *,
         target_count: int = 1,
-        session_type: str = "pyrogram",
+        session_type: str = "both",
         make_current: bool = True,
     ) -> Job:
         job = Job(name=name, target_count=target_count, session_type=session_type)

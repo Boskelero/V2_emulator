@@ -10,6 +10,8 @@ from app.features.session.event_loop import ensure_main_event_loop
 from app.features.session.exporter import export_telethon_session_bundle
 from app.features.session.telegram_code_flow import fetch_telegram_login_code
 
+TELETHON_BACK_TO_DASHBOARD_TAP_XY = (70, 155)
+
 
 def build_telethon_session(
     *,
@@ -129,10 +131,30 @@ def build_telethon_session(
             export_dir,
             export_reason or "unknown",
         )
+    if export_ok:
+        _tap_back_to_dashboard_after_telethon_success(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+        )
 
     if return_string:
         return True, str(session_string), (None if export_ok else "export_failed")
     return True
+
+
+def _tap_back_to_dashboard_after_telethon_success(*, adb, serial: Optional[str], logger=None) -> None:
+    if adb is None or not serial:
+        return
+    x, y = TELETHON_BACK_TO_DASHBOARD_TAP_XY
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial)
+    except Exception as exc:
+        if logger:
+            logger.warning("telethon_session_back_to_dashboard_tap_failed error=%s", exc)
+        return
+    if logger:
+        logger.info("telethon_session_back_to_dashboard_tap x=%s y=%s", x, y)
 
 
 async def _build_telethon_session_async(
@@ -208,7 +230,12 @@ async def _build_telethon_session_async(
             logger.warning("Telethon session build failed: %s", msg)
         return False, None, msg
     except Exception as exc:
-        msg = f"session_build_failed:{exc}"
+        exc_text = str(exc or "")
+        exc_low = exc_text.lower()
+        if "phone code entered was invalid" in exc_low or "phone code invalid" in exc_low:
+            msg = "session_code_invalid_or_stale"
+        else:
+            msg = f"session_build_failed:{exc}"
         if logger:
             logger.warning(msg)
         return False, None, msg

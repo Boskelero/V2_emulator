@@ -83,7 +83,7 @@ def create_account_record(
         "status": status,
         "state": status,  # backward-compatible initial state
         "job_id": job_id,
-        "session_type": session_type or "pyrogram",
+        "session_type": session_type or "both",
         "runtime_name": runtime_name,
         "preserve": bool(preserve) if preserve is not None else False,
         "partial_reason": partial_reason,

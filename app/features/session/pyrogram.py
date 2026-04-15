@@ -11,6 +11,8 @@ from app.features.session.telegram_code_flow import (
     fetch_telegram_login_code,
 )
 
+PYROGRAM_BACK_TO_DASHBOARD_TAP_XY = (70, 155)
+
 
 def build_pyrogram_session(
     *,
@@ -177,7 +179,27 @@ def build_pyrogram_session(
             export_dir,
             export_reason or "unknown",
         )
+    if export_ok:
+        _tap_back_to_dashboard_after_pyrogram_success(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+        )
 
     if return_string:
         return True, session_string, (None if export_ok else "export_failed")
     return True
+
+
+def _tap_back_to_dashboard_after_pyrogram_success(*, adb, serial: Optional[str], logger=None) -> None:
+    if adb is None or not serial:
+        return
+    x, y = PYROGRAM_BACK_TO_DASHBOARD_TAP_XY
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial)
+    except Exception as exc:
+        if logger:
+            logger.warning("pyrogram_session_back_to_dashboard_tap_failed error=%s", exc)
+        return
+    if logger:
+        logger.info("pyrogram_session_back_to_dashboard_tap x=%s y=%s", x, y)

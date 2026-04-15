@@ -59,10 +59,10 @@ class WorkflowMenu:
             target = max(1, int(target_raw))
         except ValueError:
             target = 1
-        session_type = input("Session type [pyrogram/telethon/tdata] (default pyrogram): ").strip().lower() or "pyrogram"
-        if session_type not in {"pyrogram", "telethon", "tdata"}:
-            print("Unsupported session type; defaulting to pyrogram.")
-            session_type = "pyrogram"
+        session_type = input("Session type [both/pyrogram/telethon/tdata] (default both): ").strip().lower() or "both"
+        if session_type not in {"both", "pyrogram", "telethon", "tdata"}:
+            print("Unsupported session type; defaulting to both.")
+            session_type = "both"
         job = self.parent.job_service.create_job(name, target_count=target, session_type=session_type)
         print(f"Created job {job.id} ({job.name}) status={job.status}")
 

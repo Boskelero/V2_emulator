@@ -1011,6 +1011,7 @@ class CycleRunner:
             self.logger.warning("Local browser flow failed: reason=%s", local_reason)
 
         session_type = self._current_session_type()
+        self.logger.info("session_build_mode=%s", session_type)
         session_ok = False
         session_string = None
         session_reason = None
@@ -1053,6 +1054,24 @@ class CycleRunner:
                 serial=serial,
                 backend=backend,
             )
+            if session_type == "both":
+                if not session_ok:
+                    self.logger.warning("session_build_both_failed reason=%s", session_reason or "session_not_generated")
+                else:
+                    both_ready, missing = self._has_both_session_strings()
+                    self.logger.info(
+                        "session_build_both_presence pyrogram=%s telethon=%s",
+                        "pyrogram" not in missing,
+                        "telethon" not in missing,
+                    )
+                    if not both_ready:
+                        session_ok = False
+                        session_string = None
+                        missing_text = ",".join(missing) if missing else "unknown"
+                        session_reason = f"session_both_incomplete:{missing_text}"
+                        self.logger.warning("session_build_both_failed reason=%s", session_reason)
+                    else:
+                        self.logger.info("session_build_both_success")
         elif local_ok and not configured:
             self.logger.warning("mytelegram_login_ok_api_missing")
             self.logger.info("session_build_skipped_missing_api_credentials")
@@ -1174,9 +1193,24 @@ class CycleRunner:
         try:
             from app.features.fivesim.storage import load_current_account_record
         except Exception:
-            return "pyrogram"
+            return "both"
         record = load_current_account_record() or {}
-        return record.get("session_type") or "pyrogram"
+        return record.get("session_type") or "both"
+
+    def _has_both_session_strings(self) -> tuple[bool, list[str]]:
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+            record = load_current_account_record() or {}
+        except Exception:
+            return False, ["pyrogram", "telethon"]
+        missing: list[str] = []
+        pyrogram_block = record.get("pyrogram") or {}
+        telethon_block = record.get("telethon") or {}
+        if not (isinstance(pyrogram_block, dict) and pyrogram_block.get("session_string")):
+            missing.append("pyrogram")
+        if not (isinstance(telethon_block, dict) and telethon_block.get("session_string")):
+            missing.append("telethon")
+        return len(missing) == 0, missing
 
     def _record_cycle_outcome(self, result: CycleResult) -> None:
         """Update job counters/status based on a completed cycle."""

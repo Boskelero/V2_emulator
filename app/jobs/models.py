@@ -9,7 +9,7 @@ class Job:
     name: str
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     target_count: int = 1
-    session_type: str = "pyrogram"
+    session_type: str = "both"
     completed_count: int = 0
     partial_count: int = 0
     failed_count: int = 0

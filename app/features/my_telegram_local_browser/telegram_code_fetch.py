@@ -15,6 +15,18 @@ MYTELEGRAM_WAIT_AFTER_CHAT_TAP_SECONDS = 3.5
 MYTELEGRAM_WAIT_AFTER_CODE_TAP_SECONDS = 0.8
 MYTELEGRAM_CLIPBOARD_ATTEMPTS = 3
 MYTELEGRAM_CLIPBOARD_WAIT_SECONDS = 1.0
+MYTELEGRAM_MIN_TOKEN_LEN = 8
+MYTELEGRAM_MAX_TOKEN_LEN = 64
+MYTELEGRAM_TOKEN_DENYLIST = {
+    "login",
+    "code",
+    "telegram",
+    "web",
+    "your",
+    "this",
+    "message",
+    "notifications",
+}
 
 
 def fetch_mytelegram_login_code(
@@ -136,30 +148,38 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
     if not candidates:
         return None
 
-    joined = " ".join(candidates)
-    code = _extract_confirmation_code(joined)
-    if code:
-        if logger:
-            logger.info("mytelegram_code_direct_text_match_found")
-            logger.info("mytelegram_code_direct_text_extracted=%s", code)
-        return code
+    raw_candidates: list[str] = []
+    for idx, value in enumerate(candidates):
+        raw_candidates.extend(_extract_raw_token_candidates(value))
+        # Include a short lookahead window to catch tokens split across adjacent UI nodes.
+        window = " ".join(candidates[idx: idx + 4])
+        if window and window != value:
+            raw_candidates.extend(_extract_raw_token_candidates(window))
 
-    return None
+    valid_candidates = _filter_valid_token_candidates(raw_candidates, logger=logger)
+    if not valid_candidates:
+        return None
+
+    if logger:
+        logger.info("mytelegram_code_direct_text_match_found")
+        if len(valid_candidates) > 1:
+            logger.info("mytelegram_code_multiple_candidates_found values=%s", valid_candidates)
+        logger.info("mytelegram_code_direct_text_extracted=%s", valid_candidates[-1])
+    return valid_candidates[-1]
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
     if not xml:
         return []
     values: list[str] = []
-    patterns = [
-        r'text="([^"]*)"',
-        r'content-desc="([^"]*)"',
-    ]
-    for pattern in patterns:
-        for match in re.findall(pattern, xml):
-            text = html.unescape(match or "").strip()
-            if text:
-                values.append(text)
+    nodes = re.findall(r"<node\b[^>]*>", xml)
+    for node in nodes:
+        text = html.unescape(_extract_node_attr(node, "text") or "").strip()
+        if text:
+            values.append(text)
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc") or "").strip()
+        if content_desc:
+            values.append(content_desc)
     return values
 
 
@@ -225,39 +245,77 @@ def _extract_confirmation_code(text: str) -> Optional[str]:
     if not text:
         return None
 
+    valid = _filter_valid_token_candidates(_extract_raw_token_candidates(text))
+    if not valid:
+        return None
+    return valid[-1]
+
+
+def _extract_raw_token_candidates(text: str) -> list[str]:
+    if not text:
+        return []
+    token_pattern = r"[A-Za-z0-9][A-Za-z0-9_-]{6,62}[A-Za-z0-9]"
     patterns = [
-        r"(?:web\s+login\s+code|login\s+code|confirmation\s+code)\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{3,62}[A-Za-z0-9])",
-        r"(?:this is your login code)\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{3,62}[A-Za-z0-9])",
-        r"(?:my\.telegram\.org)[^\n\r]{0,140}?([A-Za-z0-9][A-Za-z0-9-]{3,62}[A-Za-z0-9])",
+        rf"(?:web\s+login\s+code|login\s+code|confirmation\s+code)\s*[:\-]?\s*({token_pattern})",
+        rf"(?:this is your login code)\s*[:\-]?\s*({token_pattern})",
+        rf"(?:my\.telegram\.org)[^\n\r]{{0,140}}?({token_pattern})",
     ]
+    out: list[str] = []
     for pattern in patterns:
-        m = re.search(pattern, text, flags=re.IGNORECASE)
-        if not m:
+        for m in re.finditer(pattern, text, flags=re.IGNORECASE):
+            token = (m.group(1) or "").strip()
+            if token:
+                out.append(token)
+    for token in re.findall(token_pattern, text):
+        tok = (token or "").strip()
+        if tok:
+            out.append(tok)
+    return out
+
+
+def _filter_valid_token_candidates(raw_candidates: list[str], *, logger=None) -> list[str]:
+    valid: list[str] = []
+    seen: set[str] = set()
+    for candidate in raw_candidates:
+        token = (candidate or "").strip()
+        if not token or token in seen:
             continue
-        token = (m.group(1) or "").strip()
-        if _looks_like_web_login_token(token):
-            return token
+        seen.add(token)
+        reason = _token_rejection_reason(token)
+        if reason:
+            if logger:
+                logger.info("mytelegram_code_candidate_rejected value=%s reason=%s", token, reason)
+            continue
+        valid.append(token)
+    return valid
 
-    for token in re.findall(r"\b([A-Za-z0-9][A-Za-z0-9-]{3,62}[A-Za-z0-9])\b", text):
-        if _looks_like_web_login_token(token) and ("-" in token or any(ch.isdigit() for ch in token)):
-            return token
 
-    m = re.search(r"\b(\d{5})\b", text)
-    if m:
-        return m.group(1)
+def _token_rejection_reason(token: str) -> Optional[str]:
+    raw = (token or "").strip()
+    if len(raw) < MYTELEGRAM_MIN_TOKEN_LEN:
+        return "too_short"
+    if len(raw) > MYTELEGRAM_MAX_TOKEN_LEN:
+        return "too_long"
+    if not all(ch.isalnum() or ch in {"_", "-"} for ch in raw):
+        return "invalid_chars"
+    if raw.startswith("-") or raw.endswith("-"):
+        return "invalid_edge_dash"
+    if raw.startswith("_") or raw.endswith("_"):
+        return "invalid_edge_underscore"
+    if raw.lower() in MYTELEGRAM_TOKEN_DENYLIST:
+        return "denylisted_word"
+    has_alpha = any(ch.isalpha() for ch in raw)
+    if not has_alpha:
+        return "no_alpha"
+    has_digit_or_sep = any(ch.isdigit() for ch in raw) or ("_" in raw) or ("-" in raw)
+    if not has_digit_or_sep:
+        return "no_digit_or_separator"
     return None
 
 
-def _looks_like_web_login_token(token: str) -> bool:
-    raw = (token or "").strip()
-    if len(raw) < 5 or len(raw) > 64:
-        return False
-    if not all(ch.isalnum() or ch == "-" for ch in raw):
-        return False
-    if raw.startswith("-") or raw.endswith("-"):
-        return False
-    has_alpha = any(ch.isalpha() for ch in raw)
-    return has_alpha
+def _extract_node_attr(node: str, attr: str) -> str:
+    m = re.search(rf'{re.escape(attr)}="([^"]*)"', node)
+    return m.group(1) if m else ""
 
 
 def _cleanup_clipboard_candidate(value: str) -> Optional[str]:

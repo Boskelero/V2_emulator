@@ -606,6 +606,8 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
             _preview(" | ".join(candidates[:5])),
         )
 
+    matched_codes: list[str] = []
+
     for idx, value in enumerate(candidates):
         low = value.lower()
         if any(term in low for term in LOGIN_CODE_TEXT_TERMS):
@@ -614,43 +616,56 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
 
             direct = _extract_confirmation_code(value)
             if direct:
-                if logger:
-                    logger.info("session_code_flow_direct_text_code_extracted=%s", direct)
-                return direct
+                matched_codes.append(direct)
 
             window = " ".join(candidates[idx: idx + 4])
             nearby = _extract_confirmation_code(window)
             if nearby:
-                if logger:
-                    logger.info("session_code_flow_direct_text_code_extracted=%s", nearby)
-                return nearby
+                matched_codes.append(nearby)
 
-    joined = " ".join(candidates)
-    if any(term in joined.lower() for term in LOGIN_CODE_TEXT_TERMS):
-        if logger:
-            logger.info("session_code_flow_direct_text_match_found")
-        fallback = _extract_confirmation_code(joined)
-        if fallback:
+    if not matched_codes:
+        joined = " ".join(candidates)
+        if any(term in joined.lower() for term in LOGIN_CODE_TEXT_TERMS):
             if logger:
-                logger.info("session_code_flow_direct_text_code_extracted=%s", fallback)
-            return fallback
+                logger.info("session_code_flow_direct_text_match_found")
+            fallback = _extract_confirmation_code(joined)
+            if fallback:
+                matched_codes.append(fallback)
 
-    return None
+    if not matched_codes:
+        return None
+
+    ordered_codes: list[str] = []
+    seen_codes: set[str] = set()
+    for code in matched_codes:
+        if code in seen_codes:
+            continue
+        seen_codes.add(code)
+        ordered_codes.append(code)
+
+    if not ordered_codes:
+        return None
+
+    latest_code = ordered_codes[-1]
+    if logger:
+        if len(ordered_codes) > 1:
+            logger.info("session_code_flow_multiple_codes_found codes=%s", ordered_codes)
+        logger.info("session_code_flow_direct_text_code_extracted_latest=%s", latest_code)
+    return latest_code
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
     if not xml:
         return []
     values: list[str] = []
-    patterns = [
-        r'text="([^"]*)"',
-        r'content-desc="([^"]*)"',
-    ]
-    for pattern in patterns:
-        for match in re.findall(pattern, xml):
-            text = html.unescape(match or "").strip()
-            if text:
-                values.append(text)
+    nodes = re.findall(r"<node\b[^>]*>", xml)
+    for node in nodes:
+        text = html.unescape(_extract_node_attr(node, "text") or "").strip()
+        if text:
+            values.append(text)
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc") or "").strip()
+        if content_desc:
+            values.append(content_desc)
     return values
 
 
