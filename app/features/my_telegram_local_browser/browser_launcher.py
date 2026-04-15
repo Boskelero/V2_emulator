@@ -67,6 +67,8 @@ def launch_mytelegram_browser(
     logger=None,
     url: str = "https://my.telegram.org",
     storage_state_path: str | Path | None = None,
+    proxy_config: dict[str, Any] | None = None,
+    headless: bool = False,
 ) -> tuple[Optional[LocalBrowserSession], Optional[str]]:
     """
     Launch a real local desktop Chromium browser window (Edge/Chrome preferred)
@@ -86,9 +88,11 @@ def launch_mytelegram_browser(
 
     for channel in ("msedge", "chrome", None):
         try:
-            launch_kwargs = {"headless": False}
+            launch_kwargs: dict[str, Any] = {"headless": headless}
             if channel:
                 launch_kwargs["channel"] = channel
+            if proxy_config:
+                launch_kwargs["proxy"] = proxy_config
             browser = pw.chromium.launch(**launch_kwargs)
             selected_channel = channel or "chromium"
             break
@@ -126,7 +130,13 @@ def launch_mytelegram_browser(
         return None, "mytelegram_open_failed"
 
     if logger:
-        logger.info("local browser opened channel=%s url=%s", selected_channel, url)
+        logger.info(
+            "local browser opened channel=%s url=%s headless=%s proxy_enabled=%s",
+            selected_channel,
+            url,
+            headless,
+            bool(proxy_config),
+        )
     return LocalBrowserSession(playwright=pw, browser=browser, context=context, page=page, channel=selected_channel), None
 
 

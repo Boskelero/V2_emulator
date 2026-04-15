@@ -1,0 +1,4 @@
+Phone: 31684286864
+Session Types: Pyrogram, Telethon
+Created At: 2026-04-15T21:35:32.864067+00:00
+Has F2A: no

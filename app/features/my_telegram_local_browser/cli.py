@@ -5,6 +5,9 @@ from app.features.my_telegram_local_browser.controller import (
     run_local_browser_create_api_flow,
     run_local_browser_login_flow,
     run_local_browser_mytelegram_flow,
+    run_proxied_browser_proxy_diagnostic,
+    run_proxied_mytelegram_debug_flow,
+    run_proxied_mytelegram_full_flow,
 )
 from app.features.my_telegram_local_browser.browser_launcher import (
     PLAYWRIGHT_INSTALL_HINT,
@@ -12,8 +15,8 @@ from app.features.my_telegram_local_browser.browser_launcher import (
 )
 
 
-def _preflight_or_print(parent_menu):
-    logger = parent_menu.logger.getChild("my_telegram.local_browser")
+def _preflight_or_print(parent_menu, *, logger_name: str = "my_telegram.local_browser"):
+    logger = parent_menu.logger.getChild(logger_name)
     dep_ok, dep_reason = check_local_browser_dependencies(logger=logger)
     if dep_ok:
         return logger
@@ -156,6 +159,113 @@ def run_fetch_telegram_web_login_code_cli(parent_menu) -> bool:
     return ok
 
 
+def run_proxied_headless_mytelegram_full_flow_cli(parent_menu) -> bool:
+    """
+    Proxied headless full MyTelegram flow.
+    """
+    logger = _preflight_or_print(parent_menu, logger_name="my_telegram.proxied_browser")
+    if not logger:
+        return False
+
+    backend = parent_menu.device_manager.backends.get("ldplayer")
+    instance_name = parent_menu.config.ldplayer.default_instance
+    serial = None
+    adb = None
+
+    if backend and instance_name:
+        serial = parent_menu._get_any_serial(backend) or parent_menu._ensure_ldplayer_serial(backend, instance_name)
+        adb = backend.adb
+
+    ok, reason = run_proxied_mytelegram_full_flow(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        headless=True,
+    )
+    if ok:
+        print("Proxied headless MyTelegram full flow completed. Credentials saved.")
+    else:
+        print(f"Proxied headless MyTelegram full flow failed: {reason or 'unknown error'}")
+        if reason == "http_proxy_list_empty":
+            print("HTTP proxy list is empty or missing. Add proxies to app/features/proxy/http-proxy-list.txt and retry.")
+    return ok
+
+
+def run_proxied_browser_debug_mytelegram_full_flow_cli(parent_menu) -> bool:
+    """
+    Proxied browser debug full MyTelegram flow.
+    """
+    logger = _preflight_or_print(parent_menu, logger_name="my_telegram.proxied_browser")
+    if not logger:
+        return False
+
+    backend = parent_menu.device_manager.backends.get("ldplayer")
+    instance_name = parent_menu.config.ldplayer.default_instance
+    serial = None
+    adb = None
+
+    if backend and instance_name:
+        serial = parent_menu._get_any_serial(backend) or parent_menu._ensure_ldplayer_serial(backend, instance_name)
+        adb = backend.adb
+
+    ok, reason = run_proxied_mytelegram_debug_flow(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        logger=logger,
+    )
+    if ok:
+        print("Proxied browser debug MyTelegram full flow completed. Credentials saved.")
+    else:
+        print(f"Proxied browser debug MyTelegram full flow failed: {reason or 'unknown error'}")
+        if reason == "http_proxy_list_empty":
+            print("HTTP proxy list is empty or missing. Add proxies to app/features/proxy/http-proxy-list.txt and retry.")
+    return ok
+
+
+def run_proxied_browser_proxy_check_cli(parent_menu) -> bool:
+    """
+    Standalone proxied browser proxy diagnostic for HTTP proxy list.
+    """
+    logger = _preflight_or_print(parent_menu, logger_name="my_telegram.proxied_browser")
+    if not logger:
+        return False
+
+    ok, reason, summary = run_proxied_browser_proxy_diagnostic(
+        logger=logger,
+        headless=False,
+    )
+
+    proxy_server = str(summary.get("proxy_server") or "unknown")
+    print(f"Proxy server: {proxy_server}")
+    print("HTTP proxy used: yes")
+
+    results = summary.get("results") or []
+    for item in results:
+        url = str(item.get("url") or "")
+        if bool(item.get("ok")):
+            preview = str(item.get("preview") or "")
+            print(f"OK   {url} | preview={preview}")
+        else:
+            error = str(item.get("error") or "unknown")
+            print(f"FAIL {url} | error={error}")
+
+    succeeded = summary.get("succeeded_urls") or []
+    failed = summary.get("failed_urls") or []
+    print(f"Succeeded URLs: {len(succeeded)}")
+    print(f"Failed URLs: {len(failed)}")
+    print(f"Recommendation: {summary.get('recommendation') or 'No recommendation.'}")
+
+    if not ok:
+        print(f"Proxy diagnostic failed: {reason or 'unknown error'}")
+        if reason == "http_proxy_list_empty":
+            print("HTTP proxy list is empty or missing. Add proxies to app/features/proxy/http-proxy-list.txt and retry.")
+    return ok
+
+
 class MyTelegramMenu:
     def __init__(self, parent_menu):
         self.parent = parent_menu
@@ -167,6 +277,9 @@ class MyTelegramMenu:
             print("2) Local Browser Create API Only")
             print("3) Local Browser MyTelegram Full Flow")
             print("4) Recovery: Fetch MyTelegram Code Only")
+            print("5) Proxied Headless Full Flow")
+            print("6) Proxied Browser Debug Flow")
+            print("7) Proxied Browser Proxy Check")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -177,6 +290,12 @@ class MyTelegramMenu:
                 self.local_browser_mytelegram_full_flow()
             elif choice == "4":
                 self.fetch_telegram_web_login_code_only()
+            elif choice == "5":
+                self.proxied_headless_full_flow()
+            elif choice == "6":
+                self.proxied_browser_debug_flow()
+            elif choice == "7":
+                self.proxied_browser_proxy_check()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -193,3 +312,12 @@ class MyTelegramMenu:
 
     def fetch_telegram_web_login_code_only(self):
         return run_fetch_telegram_web_login_code_cli(self.parent)
+
+    def proxied_headless_full_flow(self):
+        return run_proxied_headless_mytelegram_full_flow_cli(self.parent)
+
+    def proxied_browser_debug_flow(self):
+        return run_proxied_browser_debug_mytelegram_full_flow_cli(self.parent)
+
+    def proxied_browser_proxy_check(self):
+        return run_proxied_browser_proxy_check_cli(self.parent)

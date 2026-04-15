@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import random
 import time
 from datetime import datetime, timezone
@@ -7,7 +8,10 @@ from pathlib import Path
 from typing import Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
-from app.features.my_telegram_local_browser.telegram_code_fetch import fetch_mytelegram_login_code
+from app.features.my_telegram_local_browser.telegram_code_fetch import (
+    fetch_mytelegram_login_code,
+    validate_mytelegram_confirmation_code,
+)
 from app.features.my_telegram_local_browser.app_creator import (
     create_or_extract_app_credentials,
     ensure_apps_page,
@@ -22,6 +26,24 @@ from app.features.my_telegram_local_browser.browser_launcher import (
 
 BROWSER_STATE_DIR = Path("data/mytelegram_browser_state")
 MYTELEGRAM_BACK_TO_DASHBOARD_TAP_XY = (75, 155)
+MYTELEGRAM_PROXY_PRECHECK_URL = "https://api.ipify.org?format=text"
+MYTELEGRAM_PROXY_DIAGNOSTIC_URLS = [
+    "http://api.ipify.org",
+    "https://api.ipify.org?format=text",
+    "https://example.com",
+    "https://my.telegram.org",
+]
+HTTP_PROXY_LIST_PATH = Path("app/features/proxy/http-proxy-list.txt")
+HTTP_PROXY_MAX_ATTEMPTS = 2
+HTTP_PROXY_REMOVAL_REASONS = {
+    "http_proxy_load_failed",
+    "proxy_precheck_failed",
+    "proxy_ip_check_failed",
+    "local_browser_launch_failed",
+    "mytelegram_open_failed",
+    "browser_proxy_auth_not_supported",
+    "proxy_navigation_failed",
+}
 
 
 def run_local_browser_login_flow(
@@ -250,6 +272,442 @@ def run_local_browser_mytelegram_flow(
     )
 
 
+def load_random_http_proxy(*, logger=None) -> tuple[Optional[dict[str, str]], Optional[str]]:
+    proxy_config, _, reason = _load_random_http_proxy_entry(logger=logger)
+    return proxy_config, reason
+
+
+def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, str]], Optional[str], Optional[str]]:
+    try:
+        raw_lines = HTTP_PROXY_LIST_PATH.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return None, None, "http_proxy_list_empty"
+
+    lines = [line.strip() for line in raw_lines if line and line.strip()]
+    if not lines:
+        return None, None, "http_proxy_list_empty"
+
+    selected = random.choice(lines)
+    proxy_config, parse_reason = _parse_http_proxy_line(selected, logger=logger)
+    if not proxy_config:
+        return None, selected, parse_reason or "http_proxy_load_failed"
+    return proxy_config, selected, None
+
+
+def _parse_http_proxy_line(line: str, *, logger=None) -> tuple[Optional[dict[str, str]], Optional[str]]:
+    parts = str(line or "").strip().split(":", 3)
+    if len(parts) != 4:
+        return None, "http_proxy_load_failed"
+
+    host = (parts[0] or "").strip()
+    port_raw = (parts[1] or "").strip()
+    username = (parts[2] or "").strip()
+    password = (parts[3] or "").strip()
+    if not host or not username or not password:
+        return None, "http_proxy_load_failed"
+
+    try:
+        port = int(port_raw)
+    except Exception:
+        return None, "http_proxy_load_failed"
+    if port <= 0 or port > 65535:
+        return None, "http_proxy_load_failed"
+
+    if logger:
+        logger.info("http_proxy_selected host=%s port=%s", host, port)
+
+    proxy_config = {
+        "server": f"http://{host}:{port}",
+        "username": username,
+        "password": password,
+    }
+    if logger:
+        logger.info("http_proxy_loaded_success")
+    return proxy_config, None
+
+
+def _remove_http_proxy_from_list(proxy_line: str, *, logger=None) -> None:
+    target = str(proxy_line or "").strip()
+    if not target:
+        return
+    try:
+        lines = HTTP_PROXY_LIST_PATH.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return
+
+    removed = False
+    kept: list[str] = []
+    for line in lines:
+        current = (line or "").strip()
+        if (not removed) and current == target:
+            removed = True
+            continue
+        kept.append(line)
+
+    if not removed:
+        return
+
+    out = "\n".join(kept)
+    if kept:
+        out += "\n"
+    HTTP_PROXY_LIST_PATH.write_text(out, encoding="utf-8")
+
+    host, port = _proxy_line_host_port(target)
+    if logger:
+        logger.info("http_proxy_removed_from_list host=%s port=%s", host or "unknown", port or "unknown")
+
+
+def _proxy_line_host_port(proxy_line: str) -> tuple[Optional[str], Optional[str]]:
+    parts = str(proxy_line or "").strip().split(":", 3)
+    if len(parts) < 2:
+        return None, None
+    host = (parts[0] or "").strip() or None
+    port = (parts[1] or "").strip() or None
+    return host, port
+
+
+def _should_remove_proxy_on_failure(reason: str | None) -> bool:
+    return bool(reason and reason in HTTP_PROXY_REMOVAL_REASONS)
+
+
+def run_proxied_mytelegram_full_flow(
+    *,
+    backend=None,
+    instance_name: str | None = None,
+    adb=None,
+    serial: str | None = None,
+    logger=None,
+    headless: bool = True,
+) -> tuple[bool, str | None]:
+    """
+    Proxied Playwright full flow:
+      1) load random HTTP proxy from proxy list
+      2) open my.telegram.org through proxy
+      3) complete login with Telegram confirmation code
+      4) open /apps and create/extract API credentials
+      5) persist credentials + browser state
+    """
+    account = load_current_account_record() or {}
+    phone_number = (account.get("phone_number") or "").strip()
+    phone_key = account.get("phone_key")
+    if not phone_number or not phone_key:
+        return False, "no_current_account_phone"
+
+    state_path = _storage_state_path(phone_key)
+    BROWSER_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    last_failure_reason: str | None = None
+    for attempt in range(1, HTTP_PROXY_MAX_ATTEMPTS + 1):
+        proxy_config, proxy_line, proxy_reason = _load_random_http_proxy_entry(logger=logger)
+        if not proxy_config:
+            fail_reason = proxy_reason or "http_proxy_load_failed"
+            last_failure_reason = fail_reason
+            if _should_remove_proxy_on_failure(fail_reason) and proxy_line:
+                if logger:
+                    logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, fail_reason)
+                _remove_http_proxy_from_list(proxy_line, logger=logger)
+                if attempt < HTTP_PROXY_MAX_ATTEMPTS:
+                    if logger:
+                        logger.info("http_proxy_retry attempt=%s", attempt + 1)
+                    continue
+            if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+                logger.error("http_proxy_attempts_exhausted")
+            _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+            return False, fail_reason
+
+        proxy_server = str(proxy_config.get("server") or "")
+        if logger:
+            logger.info("mytelegram_proxied_flow_started headless=%s", headless)
+            logger.info("mytelegram_proxied_proxy_loaded server=%s", proxy_server)
+
+        session, launch_reason = launch_mytelegram_browser(
+            logger=logger,
+            url=MYTELEGRAM_PROXY_PRECHECK_URL,
+            storage_state_path=state_path if state_path.exists() else None,
+            proxy_config=proxy_config,
+            headless=headless,
+        )
+        if not session:
+            fail_reason = "proxy_precheck_failed" if (not launch_reason or launch_reason == "mytelegram_open_failed") else launch_reason
+            last_failure_reason = fail_reason
+            if logger:
+                logger.error(
+                    "mytelegram_proxied_precheck_launch_failed url=%s reason=%s",
+                    MYTELEGRAM_PROXY_PRECHECK_URL,
+                    launch_reason or "unknown",
+                )
+            if _should_remove_proxy_on_failure(fail_reason) and proxy_line:
+                if logger:
+                    logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, fail_reason)
+                _remove_http_proxy_from_list(proxy_line, logger=logger)
+                if attempt < HTTP_PROXY_MAX_ATTEMPTS:
+                    if logger:
+                        logger.info("http_proxy_retry attempt=%s", attempt + 1)
+                    continue
+            if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+                logger.error("http_proxy_attempts_exhausted")
+            _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+            return False, fail_reason
+
+        attempt_transport_reason: str | None = None
+        try:
+            if logger:
+                logger.info("mytelegram_proxied_browser_launch_success")
+            precheck_ok, precheck_reason, _ = _run_proxied_browser_precheck(session.page, logger=logger)
+            if not precheck_ok:
+                attempt_transport_reason = precheck_reason or "proxy_precheck_failed"
+            else:
+                try:
+                    session.page.goto("https://my.telegram.org", wait_until="domcontentloaded", timeout=45_000)
+                except Exception as exc:
+                    if logger:
+                        logger.error("mytelegram_proxied_navigation_failed url=%s error=%s", "https://my.telegram.org", exc)
+                    attempt_transport_reason = "proxy_navigation_failed"
+
+            if attempt_transport_reason:
+                last_failure_reason = attempt_transport_reason
+            else:
+                if not _is_logged_in_landing(session.page):
+                    phone_ok, phone_reason = submit_phone_number(session.page, phone_number, logger=logger)
+                    if not phone_ok:
+                        fail_reason = phone_reason or "phone_submit_failed"
+                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                        return False, fail_reason
+                    if logger:
+                        logger.info("mytelegram_proxied_phone_submitted")
+
+                    confirm_ok, confirm_reason = wait_for_confirmation_prompt(session.page, logger=logger)
+                    if not confirm_ok:
+                        fail_reason = confirm_reason or "confirmation_page_not_detected"
+                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                        return False, fail_reason
+                    if logger:
+                        logger.info("mytelegram_proxied_confirmation_prompt_detected")
+
+                    if _is_mytelegram_rate_limited(session.page):
+                        if logger:
+                            logger.warning("mytelegram_rate_limit_detected stage=post_confirmation")
+                            logger.info("mytelegram_retry_after=300s (recommended)")
+                        _mark_proxied_browser_state(
+                            phone_key=phone_key,
+                            success=False,
+                            reason="mytelegram_rate_limited",
+                            headless=headless,
+                        )
+                        return False, "mytelegram_rate_limited"
+
+                    if _is_mytelegram_rate_limited(session.page):
+                        if logger:
+                            logger.warning("mytelegram_rate_limit_detected stage=pre_code_phase")
+                            logger.info("mytelegram_retry_after=300s (recommended)")
+                        _mark_proxied_browser_state(
+                            phone_key=phone_key,
+                            success=False,
+                            reason="mytelegram_rate_limited",
+                            headless=headless,
+                        )
+                        return False, "mytelegram_rate_limited"
+
+                    code, code_reason = _resolve_confirmation_code(
+                        backend=backend,
+                        instance_name=instance_name,
+                        adb=adb,
+                        serial=serial,
+                        phone_key=phone_key,
+                        logger=logger,
+                    )
+                    if not code:
+                        fail_reason = code_reason or "telegram_code_not_found"
+                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                        return False, fail_reason
+                    if logger:
+                        logger.info("mytelegram_proxied_code_fetched")
+
+                    code_ok, submit_reason = submit_confirmation_code(session.page, code, logger=logger)
+                    if not code_ok:
+                        fail_reason = submit_reason or "code_submit_failed"
+                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                        return False, fail_reason
+                    if logger:
+                        logger.info("mytelegram_proxied_code_submitted")
+
+                    settle_wait = random.uniform(4.0, 6.0)
+                    if logger:
+                        logger.info("mytelegram_post_code_settle_wait=%.1fs", settle_wait)
+                    time.sleep(settle_wait)
+                    _log_post_login_signals(session.page, logger=logger)
+
+                    if not _is_logged_in_landing(session.page):
+                        _mark_proxied_browser_state(
+                            phone_key=phone_key,
+                            success=False,
+                            reason="local_browser_login_not_confirmed",
+                            headless=headless,
+                        )
+                        return False, "local_browser_login_not_confirmed"
+
+                apps_ok, apps_reason = ensure_apps_page(session.page, logger=logger)
+                if not apps_ok:
+                    fail_reason = apps_reason or "apps_page_open_failed"
+                    _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                    return False, fail_reason
+                if logger:
+                    logger.info("mytelegram_proxied_apps_page_opened")
+
+                if not _is_apps_authenticated(session.page):
+                    _mark_proxied_browser_state(
+                        phone_key=phone_key,
+                        success=False,
+                        reason="local_browser_not_logged_in",
+                        headless=headless,
+                    )
+                    return False, "local_browser_not_logged_in"
+
+                creds_ok, creds, creds_reason = create_or_extract_app_credentials(session.page, logger=logger, max_attempts=3)
+                if not creds_ok or not creds:
+                    fail_reason = creds_reason or "api_create_failed"
+                    _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                    return False, fail_reason
+                if logger:
+                    logger.info("mytelegram_proxied_credentials_extracted")
+
+                _persist_mytelegram_success(
+                    phone_key=phone_key,
+                    api_id=creds["api_id"],
+                    api_hash=creds["api_hash"],
+                    app_title=creds["app_title"],
+                    short_name=creds["short_name"],
+                    creation_method="proxied_browser",
+                )
+                _save_storage_state(session, state_path=state_path, logger=logger)
+                _mark_proxied_browser_state(phone_key=phone_key, success=True, reason=None, headless=headless)
+                if logger:
+                    logger.info("mytelegram_proxied_credentials_saved")
+                return True, None
+        finally:
+            close_mytelegram_browser(session, logger=logger)
+
+        if attempt_transport_reason and _should_remove_proxy_on_failure(attempt_transport_reason) and proxy_line:
+            if logger:
+                logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, attempt_transport_reason)
+            _remove_http_proxy_from_list(proxy_line, logger=logger)
+            if attempt < HTTP_PROXY_MAX_ATTEMPTS:
+                if logger:
+                    logger.info("http_proxy_retry attempt=%s", attempt + 1)
+                continue
+
+        if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+            logger.error("http_proxy_attempts_exhausted")
+        fail_reason = attempt_transport_reason or last_failure_reason or "proxy_precheck_failed"
+        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+        return False, fail_reason
+
+    if logger:
+        logger.error("http_proxy_attempts_exhausted")
+    final_reason = last_failure_reason or "proxy_precheck_failed"
+    _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=final_reason, headless=headless)
+    return False, final_reason
+
+
+def run_proxied_mytelegram_debug_flow(
+    *,
+    backend=None,
+    instance_name: str | None = None,
+    adb=None,
+    serial: str | None = None,
+    logger=None,
+) -> tuple[bool, str | None]:
+    return run_proxied_mytelegram_full_flow(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        headless=False,
+    )
+
+
+def run_proxied_browser_proxy_diagnostic(
+    *,
+    logger=None,
+    headless: bool = False,
+) -> tuple[bool, str | None, dict]:
+    proxy_config, proxy_reason = load_random_http_proxy(logger=logger)
+    if not proxy_config:
+        return False, proxy_reason or "http_proxy_load_failed", {
+            "proxy_server": None,
+            "results": [],
+            "succeeded_urls": [],
+            "failed_urls": [],
+            "recommendation": "Do not retry option 6 until proxy config is fixed.",
+        }
+
+    proxy_server = str(proxy_config.get("server") or "")
+    if logger:
+        logger.info("proxy_diagnostic_started proxy_server=%s", proxy_server)
+
+    session, launch_reason = launch_mytelegram_browser(
+        logger=logger,
+        url="about:blank",
+        storage_state_path=None,
+        proxy_config=proxy_config,
+        headless=headless,
+    )
+    if not session:
+        return False, launch_reason or "proxy_diagnostic_launch_failed", {
+            "proxy_server": proxy_server,
+            "results": [],
+            "succeeded_urls": [],
+            "failed_urls": list(MYTELEGRAM_PROXY_DIAGNOSTIC_URLS),
+            "recommendation": "Do not retry option 6. Browser launch via proxy failed.",
+        }
+
+    results: list[dict[str, str | bool | None]] = []
+    try:
+        for url in MYTELEGRAM_PROXY_DIAGNOSTIC_URLS:
+            if logger:
+                logger.info("proxy_test_started url=%s", url)
+            try:
+                session.page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+                preview = _proxy_test_preview(session.page)
+                results.append({"url": url, "ok": True, "preview": preview, "error": None})
+                if logger:
+                    logger.info("proxy_test_success url=%s preview=%s", url, preview)
+            except Exception as exc:
+                error_text = str(exc)
+                results.append({"url": url, "ok": False, "preview": None, "error": error_text})
+                if logger:
+                    logger.error("proxy_test_failed url=%s error=%s", url, exc)
+    finally:
+        close_mytelegram_browser(session, logger=logger)
+
+    succeeded_urls = [str(item.get("url")) for item in results if bool(item.get("ok"))]
+    failed_urls = [str(item.get("url")) for item in results if not bool(item.get("ok"))]
+    mytelegram_ok = "https://my.telegram.org" in succeeded_urls
+
+    if mytelegram_ok:
+        recommendation = "Safe to retry option 6 (proxied browser debug flow)."
+    elif succeeded_urls:
+        recommendation = "Proxy partially works, but keep troubleshooting HTTPS/MyTelegram before retrying option 6."
+    else:
+        recommendation = "Do not retry option 6. Proxy/browser path is currently failing for all targets."
+
+    summary = {
+        "proxy_server": proxy_server,
+        "results": results,
+        "succeeded_urls": succeeded_urls,
+        "failed_urls": failed_urls,
+        "recommendation": recommendation,
+    }
+    if logger:
+        logger.info(
+            "proxy_test_summary proxy_server=%s succeeded=%s failed=%s",
+            proxy_server,
+            succeeded_urls,
+            failed_urls,
+        )
+    return bool(succeeded_urls), (None if succeeded_urls else "proxy_diagnostic_all_failed"), summary
+
+
 def run_fetch_telegram_web_login_code_flow(
     *,
     backend=None,
@@ -286,6 +744,81 @@ def run_fetch_telegram_web_login_code_flow(
     return True, None, code
 
 
+def _run_proxied_browser_precheck(page, *, logger=None) -> tuple[bool, str | None, Optional[str]]:
+    if logger:
+        logger.info("mytelegram_proxied_precheck_started")
+
+    try:
+        page.goto(MYTELEGRAM_PROXY_PRECHECK_URL, wait_until="domcontentloaded", timeout=30_000)
+    except Exception as exc:
+        if logger:
+            logger.error(
+                "mytelegram_proxied_precheck_failed url=%s error=%s",
+                MYTELEGRAM_PROXY_PRECHECK_URL,
+                exc,
+            )
+        return False, "proxy_precheck_failed", None
+
+    body_text = ""
+    try:
+        body_text = (page.text_content("body") or "").strip()
+    except Exception:
+        body_text = ""
+
+    if not body_text:
+        if logger:
+            logger.error("mytelegram_proxied_precheck_body_missing url=%s", MYTELEGRAM_PROXY_PRECHECK_URL)
+        return False, "proxy_ip_check_failed", None
+
+    ip_value = _extract_ip_candidate(body_text)
+    if not ip_value:
+        if logger:
+            logger.error(
+                "mytelegram_proxied_precheck_ip_invalid url=%s response=%s",
+                MYTELEGRAM_PROXY_PRECHECK_URL,
+                body_text[:120],
+            )
+        return False, "proxy_ip_check_failed", None
+
+    if logger:
+        logger.info("mytelegram_proxied_precheck_ip=%s", ip_value)
+        logger.info("mytelegram_proxied_precheck_success")
+    return True, None, ip_value
+
+
+def _proxy_test_preview(page, *, max_len: int = 180) -> str:
+    body = ""
+    title = ""
+    try:
+        body = (page.text_content("body") or "").strip()
+    except Exception:
+        body = ""
+    try:
+        title = (page.title() or "").strip()
+    except Exception:
+        title = ""
+    source = body or title or str(getattr(page, "url", "") or "")
+    compact = " ".join(source.split())
+    if len(compact) <= max_len:
+        return compact
+    return compact[:max_len] + "..."
+
+
+def _extract_ip_candidate(text: str) -> Optional[str]:
+    if not text:
+        return None
+    for token in text.replace("\r", " ").replace("\n", " ").split():
+        candidate = token.strip().strip("[](){}<>,;\"'")
+        if not candidate:
+            continue
+        try:
+            ipaddress.ip_address(candidate)
+            return candidate
+        except Exception:
+            continue
+    return None
+
+
 def _resolve_confirmation_code(
     *,
     backend=None,
@@ -305,6 +838,11 @@ def _resolve_confirmation_code(
     )
     if not code:
         return None, reason or "telegram_code_not_found"
+    is_valid, reject_reason = validate_mytelegram_confirmation_code(code)
+    if not is_valid:
+        if logger:
+            logger.warning("mytelegram_code_rejected value=%s reason=%s", code, reject_reason or "invalid")
+        return None, "telegram_code_invalid"
     _persist_confirmation_code(phone_key=phone_key, code=code)
     if logger:
         logger.info("mytelegram_code_saved")
@@ -463,6 +1001,22 @@ def _mark_local_browser_api_state(*, phone_key: str, success: bool, reason: str 
     update_account_record(phone_key, patch)
 
 
+def _mark_proxied_browser_state(*, phone_key: str, success: bool, reason: str | None, headless: bool) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    mode = "headless_full_flow" if headless else "debug_full_flow"
+    patch = {
+        "my_telegram": {
+            "proxied_browser": {
+                "full_flow_completed": bool(success),
+                "full_flow_completed_at": now if success else None,
+                "last_proxied_method": mode,
+                "last_proxied_error": None if success else (reason or "unknown"),
+            }
+        }
+    }
+    update_account_record(phone_key, patch)
+
+
 def _persist_mytelegram_success(
     *,
     phone_key: str,
@@ -470,6 +1024,7 @@ def _persist_mytelegram_success(
     api_hash: str,
     app_title: str,
     short_name: str,
+    creation_method: str = "local_browser",
 ) -> None:
     update_account_record(
         phone_key,
@@ -481,7 +1036,7 @@ def _persist_mytelegram_success(
                 "api_hash": api_hash,
                 "platform": "android",
                 "configured": True,
-                "creation_method": "local_browser",
+                "creation_method": creation_method,
                 "creation_status": "success",
                 "creation_reason": None,
                 "creation_last_attempt_at": datetime.now(timezone.utc).isoformat(),

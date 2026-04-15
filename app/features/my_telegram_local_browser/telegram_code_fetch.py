@@ -22,11 +22,21 @@ MYTELEGRAM_TOKEN_DENYLIST = {
     "code",
     "telegram",
     "web",
+    "settings",
+    "received",
+    "verified",
     "your",
     "this",
     "message",
     "notifications",
+    "clipboard",
 }
+MYTELEGRAM_STRONG_CONTEXT_PHRASES = (
+    "web login code",
+    "login code",
+    "confirmation code",
+    "my.telegram.org",
+)
 
 
 def fetch_mytelegram_login_code(
@@ -160,12 +170,16 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
     if not valid_candidates:
         return None
 
+    best_candidate = _rank_and_select_confirmation_candidate(valid_candidates, " ".join(candidates), logger=logger)
+    if not best_candidate:
+        return None
+
     if logger:
         logger.info("mytelegram_code_direct_text_match_found")
         if len(valid_candidates) > 1:
             logger.info("mytelegram_code_multiple_candidates_found values=%s", valid_candidates)
-        logger.info("mytelegram_code_direct_text_extracted=%s", valid_candidates[-1])
-    return valid_candidates[-1]
+        logger.info("mytelegram_code_direct_text_extracted=%s", best_candidate)
+    return best_candidate
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
@@ -248,7 +262,13 @@ def _extract_confirmation_code(text: str) -> Optional[str]:
     valid = _filter_valid_token_candidates(_extract_raw_token_candidates(text))
     if not valid:
         return None
-    return valid[-1]
+    return _rank_and_select_confirmation_candidate(valid, text)
+
+
+def validate_mytelegram_confirmation_code(value: str | None) -> tuple[bool, Optional[str]]:
+    token = (value or "").strip()
+    reason = _token_rejection_reason(token)
+    return reason is None, reason
 
 
 def _extract_raw_token_candidates(text: str) -> list[str]:
@@ -290,6 +310,70 @@ def _filter_valid_token_candidates(raw_candidates: list[str], *, logger=None) ->
     return valid
 
 
+def _rank_and_select_confirmation_candidate(
+    valid_candidates: list[str],
+    source_text: str,
+    *,
+    logger=None,
+) -> Optional[str]:
+    if not valid_candidates:
+        return None
+
+    source_low = (source_text or "").lower()
+    scored: list[tuple[str, int, int, int]] = []
+    for idx, candidate in enumerate(valid_candidates):
+        score, context_index = _score_confirmation_candidate(candidate, source_low)
+        scored.append((candidate, score, context_index, idx))
+
+    scored.sort(key=lambda item: (0 if item[2] >= 0 else 1, -item[1], item[2] if item[2] >= 0 else 10**9, item[3]))
+    if logger:
+        ranked_values = [f"{token}:{score}" for token, score, _, _ in scored]
+        logger.info("mytelegram_code_ranked_candidates values=%s", ranked_values)
+        logger.info("mytelegram_code_best_candidate=%s", scored[0][0])
+    return scored[0][0]
+
+
+def _score_confirmation_candidate(token: str, source_low: str) -> tuple[int, int]:
+    raw = (token or "").strip()
+    score = 0
+
+    has_alpha = any(ch.isalpha() for ch in raw)
+    has_digit = any(ch.isdigit() for ch in raw)
+    has_lower = any(ch.islower() for ch in raw)
+    has_upper = any(ch.isupper() for ch in raw)
+    if has_alpha and has_digit:
+        score += 40
+    if has_lower and has_upper:
+        score += 12
+    if has_digit:
+        score += 8
+    if "_" in raw or "-" in raw:
+        score += 4
+    if 10 <= len(raw) <= 20:
+        score += 3
+
+    context_index = _first_strong_context_index(raw, source_low)
+    if context_index >= 0:
+        score += 120
+    return score, context_index
+
+
+def _first_strong_context_index(token: str, source_low: str) -> int:
+    if not token or not source_low:
+        return -1
+    token_low = token.lower()
+    best_idx = -1
+    for match in re.finditer(re.escape(token_low), source_low):
+        start = match.start()
+        win_start = max(0, start - 120)
+        win_end = min(len(source_low), match.end() + 120)
+        window = source_low[win_start:win_end]
+        if any(phrase in window for phrase in MYTELEGRAM_STRONG_CONTEXT_PHRASES):
+            if best_idx < 0 or start < best_idx:
+                best_idx = start
+    return best_idx
+
+
 def _token_rejection_reason(token: str) -> Optional[str]:
     raw = (token or "").strip()
     if len(raw) < MYTELEGRAM_MIN_TOKEN_LEN:
@@ -308,8 +392,10 @@ def _token_rejection_reason(token: str) -> Optional[str]:
     if not has_alpha:
         return "no_alpha"
     has_digit_or_sep = any(ch.isdigit() for ch in raw) or ("_" in raw) or ("-" in raw)
-    if not has_digit_or_sep:
-        return "no_digit_or_separator"
+    has_lower = any(ch.islower() for ch in raw)
+    has_upper = any(ch.isupper() for ch in raw)
+    if not (has_digit_or_sep or (has_lower and has_upper)):
+        return "no_digit_separator_or_mixed_case"
     return None
 
 
