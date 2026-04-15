@@ -166,6 +166,7 @@ async def _build_telethon_session_async(
             adb=adb,
             serial=serial,
             backend=backend,
+            prefer_fixed_path=True,
             logger=logger,
         )
         if not code:

@@ -112,6 +112,7 @@ def build_pyrogram_session(
                 adb=adb,
                 serial=serial,
                 backend=backend,
+                prefer_fixed_path=True,
                 logger=logger,
             )
             if not code:

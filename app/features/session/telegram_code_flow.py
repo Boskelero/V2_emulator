@@ -41,7 +41,7 @@ def fetch_telegram_login_code(
     adb,
     serial: str | None,
     backend=None,
-    prefer_fixed_path: bool = False,
+    prefer_fixed_path: bool = True,
     logger=None,
 ) -> tuple[Optional[str], Optional[str]]:
     if not serial:
@@ -124,7 +124,7 @@ def fetch_confirmation_code_from_telegram_clipboard(
         adb=adb,
         serial=serial,
         backend=backend,
-        prefer_fixed_path=False,
+        prefer_fixed_path=True,
         logger=logger,
     )
 
