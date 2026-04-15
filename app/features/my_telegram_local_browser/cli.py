@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from app.features.my_telegram_local_browser.controller import (
+    run_fetch_telegram_web_login_code_flow,
     run_local_browser_create_api_flow,
     run_local_browser_login_flow,
+    run_local_browser_mytelegram_flow,
 )
 from app.features.my_telegram_local_browser.browser_launcher import (
     PLAYWRIGHT_INSTALL_HINT,
@@ -54,7 +56,8 @@ def run_local_browser_mytelegram_login_cli(parent_menu) -> bool:
         logger=logger,
     )
     if ok:
-        print("Local browser my.telegram login completed. Session saved.")
+        print("Local browser my.telegram login completed. Browser session saved.")
+        print("Next step: run 'Local Browser Create API Only' to save API ID and API hash.")
     else:
         print(f"Local browser my.telegram login failed: {reason or 'unknown error'}")
     return ok
@@ -91,6 +94,68 @@ def run_local_browser_mytelegram_create_api_cli(parent_menu) -> bool:
     return ok
 
 
+def run_local_browser_mytelegram_full_flow_cli(parent_menu) -> bool:
+    """
+    Manual local desktop browser full MyTelegram flow:
+    login + create API credentials.
+    """
+    logger = _preflight_or_print(parent_menu)
+    if not logger:
+        return False
+
+    backend = parent_menu.device_manager.backends.get("ldplayer")
+    instance_name = parent_menu.config.ldplayer.default_instance
+    serial = None
+    adb = None
+
+    if backend and instance_name:
+        serial = parent_menu._get_any_serial(backend) or parent_menu._ensure_ldplayer_serial(backend, instance_name)
+        adb = backend.adb
+
+    ok, reason = run_local_browser_mytelegram_flow(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        logger=logger,
+    )
+    if ok:
+        print("Local browser MyTelegram full flow completed. Credentials saved.")
+    else:
+        print(f"Local browser MyTelegram full flow failed: {reason or 'unknown error'}")
+    return ok
+
+
+def run_fetch_telegram_web_login_code_cli(parent_menu) -> bool:
+    """
+    Fetch already-sent Telegram web login code only.
+    Does not open my.telegram.org or request a new code.
+    """
+    logger = parent_menu.logger.getChild("my_telegram.code_fetch")
+
+    backend = parent_menu.device_manager.backends.get("ldplayer")
+    instance_name = parent_menu.config.ldplayer.default_instance
+    serial = None
+    adb = None
+
+    if backend and instance_name:
+        serial = parent_menu._get_any_serial(backend) or parent_menu._ensure_ldplayer_serial(backend, instance_name)
+        adb = backend.adb
+
+    ok, reason, code = run_fetch_telegram_web_login_code_flow(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        logger=logger,
+    )
+    if ok:
+        print(f"Telegram web login code fetched: {code}")
+    else:
+        print(f"Telegram web login code fetch failed: {reason or 'unknown error'}")
+    return ok
+
+
 class MyTelegramMenu:
     def __init__(self, parent_menu):
         self.parent = parent_menu
@@ -98,14 +163,20 @@ class MyTelegramMenu:
     def show(self):
         while True:
             print("\n=== MyTelegram Tools ===")
-            print("1) Local Browser Login")
-            print("2) Local Browser Create API")
+            print("1) Local Browser Login Only")
+            print("2) Local Browser Create API Only")
+            print("3) Local Browser MyTelegram Full Flow")
+            print("4) Recovery: Fetch MyTelegram Code Only")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
                 self.local_browser_login()
             elif choice == "2":
                 self.local_browser_create_api()
+            elif choice == "3":
+                self.local_browser_mytelegram_full_flow()
+            elif choice == "4":
+                self.fetch_telegram_web_login_code_only()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -116,3 +187,9 @@ class MyTelegramMenu:
 
     def local_browser_create_api(self):
         return run_local_browser_mytelegram_create_api_cli(self.parent)
+
+    def local_browser_mytelegram_full_flow(self):
+        return run_local_browser_mytelegram_full_flow_cli(self.parent)
+
+    def fetch_telegram_web_login_code_only(self):
+        return run_fetch_telegram_web_login_code_cli(self.parent)

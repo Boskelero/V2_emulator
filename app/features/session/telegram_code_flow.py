@@ -14,6 +14,10 @@ WAIT_BEFORE_INTERACTION_SECONDS = 6.5
 WAIT_AFTER_CHAT_TAP_SECONDS = 1.2
 WAIT_AFTER_LONG_PRESS_SECONDS = 1.0
 WAIT_AFTER_COPY_TAP_SECONDS = 0.8
+FIXED_CHAT_OPEN_TAP_XY = (550, 530)
+FIXED_CHAT_OPEN_WAIT_SECONDS = 3.5
+FIXED_MESSAGE_LONG_PRESS_XY = (550, 1400)
+FIXED_COPY_TAP_XY = (675, 155)
 CHAT_MATCH_TERMS = (
     "telegram",
     "service notifications",
@@ -28,6 +32,8 @@ CHAT_ROW_MIN_WIDTH_PX = 260
 BUBBLE_MIN_HEIGHT_PX = 40
 BUBBLE_MIN_WIDTH_PX = 140
 LOGIN_CODE_TEXT_TERMS = ("web login code", "login code", "my.telegram.org", "confirmation code")
+ROW_HINT_TERMS = ("web login code", "my.telegram.org", "dear", "service notifications")
+ROW_GROUP_TOLERANCE_PX = 28
 
 
 def fetch_telegram_login_code(
@@ -35,6 +41,7 @@ def fetch_telegram_login_code(
     adb,
     serial: str | None,
     backend=None,
+    prefer_fixed_path: bool = False,
     logger=None,
 ) -> tuple[Optional[str], Optional[str]]:
     if not serial:
@@ -56,62 +63,51 @@ def fetch_telegram_login_code(
         logger.info("session_code_flow_wait_before_interaction=%.1fs", WAIT_BEFORE_INTERACTION_SECONDS)
     time.sleep(WAIT_BEFORE_INTERACTION_SECONDS)
 
-    for attempt in (1, 2):
+    if prefer_fixed_path:
         if logger:
-            logger.info("session_code_flow_open_chat attempt=%s", attempt)
-        opened, open_reason = _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
-        if not opened:
-            if attempt == 1:
-                time.sleep(0.8)
-                continue
-            return None, open_reason or "telegram_service_chat_not_found"
-        if logger:
-            logger.info("session_code_flow_chat_opened_wait=%.1fs", WAIT_AFTER_CHAT_TAP_SECONDS)
-        time.sleep(WAIT_AFTER_CHAT_TAP_SECONDS)
-
-        ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
-        if ui_code:
+            logger.info("session_code_flow_fixed_path_used")
+        code, reason = _try_extract_code_via_fixed_path(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+        )
+        if code:
             if logger:
-                logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
-            return ui_code, None
-
-        if logger:
-            logger.info("session_code_flow_falling_back_to_clipboard")
-            logger.info("session_code_flow_long_press attempt=%s", attempt)
-        long_press_ok, long_press_reason = _long_press_code_message(adb=adb, serial=serial, logger=logger)
-        if not long_press_ok:
-            if attempt == 1:
-                time.sleep(0.8)
-                continue
-            return None, long_press_reason or "telegram_code_message_not_found"
-        time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
-
-        _tap_copy_button(adb=adb, serial=serial, logger=logger)
-        time.sleep(WAIT_AFTER_COPY_TAP_SECONDS)
-
-        clipboard_text = _read_clipboard_text(adb=adb, serial=serial, logger=logger)
-        if not clipboard_text:
-            if attempt == 1:
-                if logger:
-                    logger.info("session_code_flow_clipboard_empty_retrying")
-                time.sleep(0.8)
-                continue
+                logger.info("session_code_flow_fixed_path_success")
+            return code, None
+        if (reason or "").strip() == "clipboard_empty":
+            if logger:
+                logger.info("session_code_flow_fixed_path_clipboard_empty_stop")
             _capture_ui_debug_dump(adb=adb, serial=serial, logger=logger, tag="clipboard_empty")
             return None, "clipboard_empty"
-
-        code = _extract_confirmation_code(clipboard_text)
-        if not code:
-            if logger:
-                logger.info(
-                    "session_code_flow_clipboard_no_code preview=%s",
-                    _preview(clipboard_text),
-                )
+        if (reason or "").strip() in {"session_code_not_found", "telegram_code_message_not_found"}:
             _capture_ui_debug_dump(adb=adb, serial=serial, logger=logger, tag="code_not_found")
-            return None, "session_code_not_found"
+            return None, reason
+        return None, reason or "session_code_not_found"
 
-        if logger:
-            logger.info("session_code_flow_extracted_code=%s", code)
-        return code, None
+    for attempt in (1, 2):
+        code, final_reason = _try_extract_code_via_selector_path(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            attempt=attempt,
+        )
+        if code:
+            return code, None
+
+        if attempt == 1:
+            if logger:
+                logger.info("session_code_flow_retry_after_failure reason=%s", final_reason or "session_code_not_found")
+            time.sleep(0.8)
+            continue
+
+        if (final_reason or "").strip() == "clipboard_empty":
+            _capture_ui_debug_dump(adb=adb, serial=serial, logger=logger, tag="clipboard_empty")
+            return None, "clipboard_empty"
+        if (final_reason or "").strip() in {"session_code_not_found", "telegram_code_message_not_found"}:
+            _capture_ui_debug_dump(adb=adb, serial=serial, logger=logger, tag="code_not_found")
+            return None, final_reason
+        return None, final_reason or "session_code_not_found"
 
     return None, "session_code_not_found"
 
@@ -128,8 +124,145 @@ def fetch_confirmation_code_from_telegram_clipboard(
         adb=adb,
         serial=serial,
         backend=backend,
+        prefer_fixed_path=False,
         logger=logger,
     )
+
+
+def _try_extract_code_via_selector_path(*, adb, serial: str, logger=None, attempt: int) -> tuple[Optional[str], Optional[str]]:
+    if logger:
+        logger.info("session_code_flow_open_chat attempt=%s", attempt)
+    opened, open_reason = _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
+    if not opened:
+        return None, open_reason or "telegram_service_chat_not_found"
+    if logger:
+        logger.info("session_code_flow_chat_opened_wait=%.1fs", WAIT_AFTER_CHAT_TAP_SECONDS)
+    time.sleep(WAIT_AFTER_CHAT_TAP_SECONDS)
+
+    ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    if ui_code:
+        if logger:
+            logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
+        return ui_code, None
+
+    if logger:
+        logger.info("session_code_flow_falling_back_to_clipboard")
+        logger.info("session_code_flow_long_press attempt=%s", attempt)
+    long_press_ok, long_press_reason = _long_press_code_message(adb=adb, serial=serial, logger=logger)
+    if not long_press_ok:
+        return None, long_press_reason or "telegram_code_message_not_found"
+    time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
+
+    _tap_copy_button(adb=adb, serial=serial, logger=logger)
+    time.sleep(WAIT_AFTER_COPY_TAP_SECONDS)
+
+    return _extract_code_from_clipboard(adb=adb, serial=serial, logger=logger)
+
+
+def _try_extract_code_via_fixed_path(*, adb, serial: str, logger=None) -> tuple[Optional[str], Optional[str]]:
+    opened, open_reason = _open_telegram_service_chat_fixed_tap(adb=adb, serial=serial, logger=logger)
+    if not opened:
+        return None, open_reason or "telegram_service_chat_not_found"
+
+    if logger:
+        logger.info("session_code_flow_chat_fixed_wait=3.5s")
+    time.sleep(FIXED_CHAT_OPEN_WAIT_SECONDS)
+
+    ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    if ui_code:
+        if logger:
+            logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
+        return ui_code, None
+
+    if logger:
+        logger.info("session_code_flow_falling_back_to_clipboard")
+    long_press_ok, long_press_reason = _long_press_code_message_fixed(adb=adb, serial=serial, logger=logger)
+    if not long_press_ok:
+        return None, long_press_reason or "telegram_code_message_not_found"
+    time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
+
+    _tap_copy_button(adb=adb, serial=serial, logger=logger, coords=FIXED_COPY_TAP_XY, fixed=True)
+    return _extract_code_from_clipboard_with_retries(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        max_attempts=3,
+        min_wait=0.8,
+        max_wait=1.2,
+        log_attempts=True,
+    )
+
+
+def _extract_code_from_clipboard(*, adb, serial: str, logger=None) -> tuple[Optional[str], Optional[str]]:
+    clipboard_text = _read_clipboard_text(adb=adb, serial=serial, logger=logger)
+    if not clipboard_text:
+        return None, "clipboard_empty"
+
+    code = _extract_confirmation_code(clipboard_text)
+    if not code:
+        if logger:
+            logger.info(
+                "session_code_flow_clipboard_no_code preview=%s",
+                _preview(clipboard_text),
+            )
+        return None, "session_code_not_found"
+
+    if logger:
+        logger.info("session_code_flow_extracted_code=%s", code)
+    return code, None
+
+
+def _extract_code_from_clipboard_with_retries(
+    *,
+    adb,
+    serial: str,
+    logger=None,
+    max_attempts: int = 3,
+    min_wait: float = 0.8,
+    max_wait: float = 1.2,
+    log_attempts: bool = False,
+) -> tuple[Optional[str], Optional[str]]:
+    for attempt in range(1, max_attempts + 1):
+        if log_attempts and logger:
+            logger.info("session_code_flow_clipboard_read_attempt=%s", attempt)
+        clipboard_text = _read_clipboard_text(adb=adb, serial=serial, logger=logger)
+        if clipboard_text:
+            code = _extract_confirmation_code(clipboard_text)
+            if code:
+                if logger:
+                    logger.info("session_code_flow_extracted_code=%s", code)
+                return code, None
+            if logger:
+                logger.info(
+                    "session_code_flow_clipboard_no_code preview=%s",
+                    _preview(clipboard_text),
+                )
+            return None, "session_code_not_found"
+        if attempt < max_attempts:
+            time.sleep((min_wait + max_wait) / 2.0)
+    return None, "clipboard_empty"
+
+
+def _open_telegram_service_chat_fixed_tap(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
+    x, y = FIXED_CHAT_OPEN_TAP_XY
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial)
+    except Exception:
+        return False, "telegram_service_chat_not_found"
+    if logger:
+        logger.info("session_code_flow_open_chat_fixed_tap x=%s y=%s", x, y)
+    return True, None
+
+
+def _long_press_code_message_fixed(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
+    x, y = FIXED_MESSAGE_LONG_PRESS_XY
+    try:
+        adb.shell(f"input swipe {x} {y} {x} {y} {LONG_PRESS_DURATION_MS}", device=serial)
+    except Exception:
+        return False, "telegram_code_message_not_found"
+    if logger:
+        logger.info("session_code_flow_message_fixed_long_press x=%s y=%s", x, y)
+    return True, None
 
 
 def _long_press_code_message(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
@@ -187,80 +320,166 @@ def _find_telegram_chat_candidate(xml: str, logger=None) -> tuple[str, int, int,
     if not xml:
         return None
     nodes = re.findall(r"<node\b[^>]*>", xml)
-    best: tuple[int, int, str, int, int, str] | None = None
-    # tuple payload: (score, area, bounds_raw, center_x, center_y, payload)
+    text_nodes = _collect_text_nodes(nodes)
+    if not text_nodes:
+        return None
+
+    rows = _group_text_nodes_by_row(text_nodes)
+    if not rows:
+        return None
+
     screen_height = _estimate_screen_height(nodes)
-    header_cutoff = max(180, int(screen_height * 0.16)) if screen_height else 180
+    header_cutoff = max(72, int(screen_height * 0.06)) if screen_height else 72
     bottom_cutoff = int(screen_height * 0.92) if screen_height else 10_000
 
-    for node in nodes:
-        bounds_raw = _extract_node_attr(node, "bounds")
-        bounds = _parse_bounds(bounds_raw)
-        if not bounds:
-            continue
+    preferred: tuple[int, int, str, int, int, str] | None = None
+    fallback: tuple[int, int, str, int, int, str] | None = None
 
-        text = html.unescape(_extract_node_attr(node, "text"))
-        content_desc = html.unescape(_extract_node_attr(node, "content-desc"))
-        payload = " ".join(part for part in (text, content_desc) if part).strip()
+    for row in rows:
+        bounds_raw = row["bounds_raw"]
+        payload = row["payload"]
         payload_low = payload.lower()
-        if not payload_low:
-            continue
+        x1, y1, x2, y2 = row["bounds"]
+        width = max(0, x2 - x1)
+        height = max(0, y2 - y1)
+        center_x = (x1 + x2) // 2
+        center_y = (y1 + y2) // 2
+        area = width * height
+
+        if logger:
+            logger.info("telegram_chat_row_candidate text=%s bounds=%s", _preview(payload), bounds_raw)
+
         normalized = payload_low.strip()
         if normalized in {"chats", "contacts", "settings"} or "search chats" in payload_low:
             if logger:
-                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+                logger.info("telegram_chat_row_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+
+        if y2 <= header_cutoff or center_y < header_cutoff:
+            if logger:
+                logger.info("telegram_chat_row_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+        if y1 >= bottom_cutoff:
+            if logger:
+                logger.info("telegram_chat_row_rejected reason=bottom_nav text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+        if height < CHAT_ROW_MIN_HEIGHT_PX or width < CHAT_ROW_MIN_WIDTH_PX:
+            if logger:
+                logger.info("telegram_chat_row_rejected reason=not_chat_row text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+        if "telegram" not in payload_low:
+            if logger:
+                logger.info("telegram_chat_row_rejected reason=no_telegram text=%s bounds=%s", _preview(payload), bounds_raw)
+            continue
+
+        has_hint = any(term in payload_low for term in ROW_HINT_TERMS)
+        has_chat_term = any(term in payload_low for term in CHAT_MATCH_TERMS)
+        if not has_chat_term:
+            if logger:
+                logger.info("telegram_chat_row_rejected reason=no_chat_terms text=%s bounds=%s", _preview(payload), bounds_raw)
             continue
 
         score = 0
-        x1, y1, x2, y2 = bounds
-        row_height = max(0, y2 - y1)
-        row_width = max(0, x2 - x1)
-        center_y = (y1 + y2) // 2
-        if y2 <= header_cutoff or center_y < header_cutoff:
-            if logger and "telegram" in payload_low:
-                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
-            continue
-        if y1 >= bottom_cutoff:
-            if logger and "telegram" in payload_low:
-                logger.info("telegram_chat_candidate_rejected reason=header text=%s bounds=%s", _preview(payload), bounds_raw)
-            continue
-        if row_height < CHAT_ROW_MIN_HEIGHT_PX or row_width < CHAT_ROW_MIN_WIDTH_PX:
-            if logger and any(term in payload_low for term in ("telegram", "service notifications")):
-                logger.info("telegram_chat_candidate_rejected reason=not_chat_row text=%s bounds=%s", _preview(payload), bounds_raw)
-            continue
-
         if "telegram" in payload_low:
             score += 100
-            if payload_low.strip() == "telegram":
-                score += 40
         if "service notifications" in payload_low:
             score += 90
-        if "my.telegram.org" in payload_low:
-            score += 100
         if "web login code" in payload_low:
-            score += 100
+            score += 120
+        if "my.telegram.org" in payload_low:
+            score += 110
+        if "dear" in payload_low:
+            score += 40
         if "login code" in payload_low:
             score += 70
         if "confirmation code" in payload_low:
             score += 70
         if re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", payload_low):
-            score += 25
+            score += 20
         if re.search(r"\b\d{5,8}\b", payload_low):
-            score += 60
-        if not any(term in payload_low for term in CHAT_MATCH_TERMS):
-            continue
-        if score <= 0:
-            continue
+            score += 50
 
-        area = max(0, (x2 - x1)) * max(0, (y2 - y1))
-        center_x = (x1 + x2) // 2
         candidate = (score, area, bounds_raw, center_x, center_y, payload)
-        if best is None or (candidate[0], candidate[1]) > (best[0], best[1]):
-            best = candidate
+        if has_hint:
+            if preferred is None or (candidate[0], candidate[1]) > (preferred[0], preferred[1]):
+                preferred = candidate
+        else:
+            if fallback is None or (candidate[0], candidate[1]) > (fallback[0], fallback[1]):
+                fallback = candidate
 
-    if not best:
+    selected = preferred or fallback
+    if not selected:
         return None
-    return best[2], best[3], best[4], best[5]
+    if logger:
+        logger.info("telegram_chat_row_selected text=%s bounds=%s", _preview(selected[5]), selected[2])
+    return selected[2], selected[3], selected[4], selected[5]
+
+
+def _collect_text_nodes(nodes: list[str]) -> list[dict]:
+    out: list[dict] = []
+    for node in nodes:
+        bounds_raw = _extract_node_attr(node, "bounds")
+        bounds = _parse_bounds(bounds_raw)
+        if not bounds:
+            continue
+        text = html.unescape(_extract_node_attr(node, "text"))
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc"))
+        payload = " ".join(part for part in (text, content_desc) if part).strip()
+        if not payload:
+            continue
+        out.append({
+            "bounds": bounds,
+            "bounds_raw": bounds_raw,
+            "payload": payload,
+        })
+    return out
+
+
+def _group_text_nodes_by_row(nodes: list[dict]) -> list[dict]:
+    if not nodes:
+        return []
+    ordered = sorted(nodes, key=lambda n: (n["bounds"][1], n["bounds"][0]))
+    rows: list[dict] = []
+    for item in ordered:
+        x1, y1, x2, y2 = item["bounds"]
+        center_y = (y1 + y2) // 2
+        placed = False
+        for row in rows:
+            row_y1, row_y2 = row["y1"], row["y2"]
+            if not (center_y < row_y1 - ROW_GROUP_TOLERANCE_PX or center_y > row_y2 + ROW_GROUP_TOLERANCE_PX):
+                row["x1"] = min(row["x1"], x1)
+                row["y1"] = min(row["y1"], y1)
+                row["x2"] = max(row["x2"], x2)
+                row["y2"] = max(row["y2"], y2)
+                row["texts"].append(item["payload"])
+                placed = True
+                break
+        if not placed:
+            rows.append({
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "texts": [item["payload"]],
+            })
+
+    normalized_rows: list[dict] = []
+    for row in rows:
+        seen = set()
+        texts: list[str] = []
+        for text in row["texts"]:
+            key = text.strip().lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            texts.append(text.strip())
+        x1, y1, x2, y2 = row["x1"], row["y1"], row["x2"], row["y2"]
+        normalized_rows.append({
+            "bounds": (x1, y1, x2, y2),
+            "bounds_raw": f"[{x1},{y1}][{x2},{y2}]",
+            "payload": " | ".join(texts),
+        })
+    return normalized_rows
 
 
 def _find_message_bubble_candidate(xml: str) -> tuple[str, int, int, str] | None:
@@ -347,11 +566,14 @@ def _estimate_screen_height(nodes: list[str]) -> int:
     return max_y
 
 
-def _tap_copy_button(*, adb, serial: str, logger=None) -> None:
-    x, y = COPY_CODE_TAP_XY
+def _tap_copy_button(*, adb, serial: str, logger=None, coords: tuple[int, int] | None = None, fixed: bool = False) -> None:
+    x, y = coords or COPY_CODE_TAP_XY
     adb.shell(f"input tap {x} {y}", device=serial)
     if logger:
-        logger.info("session_code_flow_copy_tap x=%s y=%s", x, y)
+        if fixed:
+            logger.info("session_code_flow_copy_fixed_tap x=%s y=%s", x, y)
+        else:
+            logger.info("session_code_flow_copy_tap x=%s y=%s", x, y)
 
 
 def _capture_ui_debug_dump(*, adb, serial: str, logger=None, tag: str) -> None:

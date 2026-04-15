@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.features.fivesim.storage import load_current_account_record, update_account_record
-from app.features.session.telegram_code_flow import fetch_telegram_login_code
+from app.features.my_telegram_local_browser.telegram_code_fetch import fetch_mytelegram_login_code
 from app.features.my_telegram_local_browser.app_creator import (
     create_or_extract_app_credentials,
     ensure_apps_page,
@@ -21,6 +21,7 @@ from app.features.my_telegram_local_browser.browser_launcher import (
 )
 
 BROWSER_STATE_DIR = Path("data/mytelegram_browser_state")
+MYTELEGRAM_BACK_TO_DASHBOARD_TAP_XY = (75, 155)
 
 
 def run_local_browser_login_flow(
@@ -35,7 +36,7 @@ def run_local_browser_login_flow(
     Local desktop browser login-only flow:
       1) open my.telegram.org in local browser
       2) submit phone
-      3) obtain confirmation code (account cache -> Telegram-side extraction -> poll -> manual prompt)
+      3) obtain confirmation code from Telegram service chat
       4) submit code
       5) wait for login/session to settle
       6) persist login metadata + storage state
@@ -67,7 +68,8 @@ def run_local_browser_login_flow(
             _save_storage_state(session, state_path=state_path, logger=logger)
             _mark_local_browser_login_state(phone_key=phone_key, success=True, reason=None)
             if logger:
-                logger.info("Local browser login completed. Session saved.")
+                logger.info("mytelegram_login_only_success")
+                logger.info("Local browser login completed. Browser session saved.")
             return True, None
 
         phone_ok, phone_reason = submit_phone_number(session.page, phone_number, logger=logger)
@@ -142,7 +144,8 @@ def run_local_browser_login_flow(
         _save_storage_state(session, state_path=state_path, logger=logger)
         _mark_local_browser_login_state(phone_key=phone_key, success=True, reason=None)
         if logger:
-            logger.info("Local browser login completed. Session saved.")
+            logger.info("mytelegram_login_only_success")
+            logger.info("Local browser login completed. Browser session saved.")
         return True, None
     finally:
         close_mytelegram_browser(session, logger=logger)
@@ -211,6 +214,7 @@ def run_local_browser_create_api_flow(
         _mark_local_browser_api_state(phone_key=phone_key, success=True, reason=None)
         if logger:
             logger.info("mytelegram_api_saved")
+            logger.info("mytelegram_api_creation_success")
         return True, None
     finally:
         close_mytelegram_browser(session, logger=logger)
@@ -246,6 +250,42 @@ def run_local_browser_mytelegram_flow(
     )
 
 
+def run_fetch_telegram_web_login_code_flow(
+    *,
+    backend=None,
+    instance_name: str | None = None,
+    adb=None,
+    serial: str | None = None,
+    logger=None,
+) -> tuple[bool, str | None, Optional[str]]:
+    """
+    Recovery: Fetch MyTelegram Code Only (no my.telegram request):
+      1) open Telegram / service chat
+      2) extract latest web login code
+      3) persist code for reuse
+    """
+    account = load_current_account_record() or {}
+    phone_key = account.get("phone_key")
+    if not phone_key:
+        return False, "no_current_account_phone", None
+
+    if logger:
+        logger.info("mytelegram_fetch_code_only_started phone_key=%s", phone_key)
+    code, reason = _resolve_confirmation_code(
+        backend=backend,
+        instance_name=instance_name,
+        adb=adb,
+        serial=serial,
+        phone_key=phone_key,
+        logger=logger,
+    )
+    if not code:
+        return False, reason or "telegram_code_not_found", None
+    if logger:
+        logger.info("mytelegram_fetch_code_only_done code=%s", code)
+    return True, None, code
+
+
 def _resolve_confirmation_code(
     *,
     backend=None,
@@ -257,7 +297,7 @@ def _resolve_confirmation_code(
 ) -> tuple[Optional[str], Optional[str]]:
     if logger:
         logger.info("mytelegram_code_source=telegram_chat")
-    code, reason = fetch_telegram_login_code(
+    code, reason = fetch_mytelegram_login_code(
         adb=adb,
         serial=serial,
         backend=backend,
@@ -267,7 +307,9 @@ def _resolve_confirmation_code(
         return None, reason or "telegram_code_not_found"
     _persist_confirmation_code(phone_key=phone_key, code=code)
     if logger:
+        logger.info("mytelegram_code_saved")
         logger.info("mytelegram_confirmation_code_saved source=telegram_chat")
+    _tap_back_to_dashboard_after_code_save(adb=adb, serial=serial, logger=logger)
     return code, None
 
 
@@ -284,6 +326,20 @@ def _persist_confirmation_code(*, phone_key: str, code: str) -> None:
             }
         },
     )
+
+
+def _tap_back_to_dashboard_after_code_save(*, adb, serial: str | None, logger=None) -> None:
+    if not adb or not serial:
+        return
+    x, y = MYTELEGRAM_BACK_TO_DASHBOARD_TAP_XY
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial)
+    except Exception as exc:
+        if logger:
+            logger.warning("mytelegram_code_back_to_dashboard_tap_failed error=%s", exc)
+        return
+    if logger:
+        logger.info("mytelegram_code_back_to_dashboard_tap x=%s y=%s", x, y)
 
 
 def _is_mytelegram_rate_limited(page) -> bool:

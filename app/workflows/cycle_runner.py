@@ -1018,15 +1018,29 @@ class CycleRunner:
         from app.features.fivesim.storage import update_account_record
 
         configured = False
+        api_id_present = False
+        api_hash_present = False
         try:
             from app.features.fivesim.storage import load_current_account_record
             record = load_current_account_record() or {}
             mt_block = record.get("my_telegram") or {}
-            configured = bool(mt_block.get("api_id") and mt_block.get("api_hash"))
+            api_id_present = bool(mt_block.get("api_id"))
+            api_hash_present = bool(mt_block.get("api_hash"))
+            configured = bool(api_id_present and api_hash_present)
         except Exception:
             configured = False
+            api_id_present = False
+            api_hash_present = False
+
+        self.logger.info(
+            "session_build_gate configured=%s api_id_present=%s api_hash_present=%s",
+            configured,
+            api_id_present,
+            api_hash_present,
+        )
 
         if local_ok and configured:
+            self.logger.info("mytelegram_api_creation_success")
             self.logger.info("session_build_delay_start wait=30s")
             time.sleep(30)
             self.logger.info("session_build_start")
@@ -1039,6 +1053,9 @@ class CycleRunner:
                 serial=serial,
                 backend=backend,
             )
+        elif local_ok and not configured:
+            self.logger.warning("mytelegram_login_ok_api_missing")
+            self.logger.info("session_build_skipped_missing_api_credentials")
 
         if phone_key:
             if not local_ok:
