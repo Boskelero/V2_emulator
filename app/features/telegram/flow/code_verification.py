@@ -23,10 +23,17 @@ from pathlib import Path
 
 
 EMAIL_PROMPT_MARKERS = [
-    "Add Email",
     "Your email",
     "Please enter your valid email address",
-    "Sign in with Google",
+    "Check Your Email",
+    "Please enter the code we have sent to your email",
+    "code we have sent to your email",
+    "Reset now via SMS",
+    "Email will be reset in",
+    "sent to your email",
+]
+
+STRICT_EMAIL_PROMPT_MARKERS = [
     "Check Your Email",
     "Please enter the code we have sent to your email",
     "code we have sent to your email",
@@ -92,7 +99,6 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
     fast_interval = 1.0
     slow_interval = 2.0
     fast_poll_window = 15.0
-    email_keys = EMAIL_PROMPT_MARKERS
     banned_keys = [
         "This phone number is banned",
         "phone number is banned",
@@ -116,8 +122,16 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
         "Login code",
         "SMS code",
     ]
+    phone_invalid_keys = [
+        "phone number is invalid",
+        "invalid phone number",
+        "enter a valid phone number",
+    ]
 
     sms_request_tapped = False
+    dump_failures = 0
+    dump_timeout_failures = 0
+    saw_blocking_marker = False
     time.sleep(warmup)
     started_at = time.time()
     end = time.time() + timeout
@@ -135,35 +149,38 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 shell_timeout=8,
             )
             if not ok_dump:
+                dump_failures += 1
+                if dump_reason in {"dump_timeout", "cat_timeout"}:
+                    dump_timeout_failures += 1
                 if logger:
                     logger.info("telegram_ui_dump_safe_failed reason=%s", dump_reason)
+
+                if dump_timeout_failures >= 3 and elapsed >= 18.0 and not saw_blocking_marker:
+                    if _is_telegram_foreground_fallback(adb=adb, serial=serial, logger=logger):
+                        if logger:
+                            logger.info(
+                                "telegram_code_screen_fallback_engaged reason=repeated_ui_dump_timeouts elapsed=%.1fs dump_failures=%s",
+                                elapsed,
+                                dump_failures,
+                            )
+                            logger.info("telegram_code_screen_soft_assume_code_waiting")
+                        update_account_record(
+                            phone_key,
+                            {
+                                "status": "TG_CODE_REQUESTED",
+                                "state": "TG_CODE_REQUESTED",
+                                "telegram": {"phone_entered": True, "code_requested": True},
+                            },
+                        )
+                        return True, "code_waiting_possible"
                 time.sleep(current_interval)
                 continue
 
+            dump_failures = 0
             xml_low = xml.lower()
-            if "check your email" in xml_low:
-                secondary = None
-                for marker in ("reset now via sms", "sign in with google", "sent to your email"):
-                    if marker in xml_low:
-                        secondary = marker
-                        break
-                if secondary:
-                    fast_marker = f"Check Your Email + {secondary}"
-                    _fail_and_move(
-                        phone_key,
-                        "email_prompt",
-                        adb=adb,
-                        serial=serial,
-                        logger=logger,
-                        uninstall=True,
-                    )
-                    if logger:
-                        logger.info("telegram_email_prompt_detected_fast marker=%s", fast_marker)
-                        logger.info("classified_next_page=email_prompt via %s", fast_marker)
-                    return False, "email_prompt"
-
-            matched_email = _match_any(xml, email_keys)
+            matched_email = _match_email_prompt_strict(xml)
             if matched_email:
+                saw_blocking_marker = True
                 _fail_and_move(
                     phone_key,
                     "email_prompt",
@@ -173,11 +190,13 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                     uninstall=True,
                 )
                 if logger:
+                    logger.info("telegram_email_prompt_strict_match markers=%s", matched_email)
                     logger.info("classified_next_page=email_prompt via %s", matched_email)
                 return False, "email_prompt"
 
             matched_banned = _match_any(xml, banned_keys)
             if matched_banned:
+                saw_blocking_marker = True
                 _fail_and_move(
                     phone_key,
                     "banned_number",
@@ -190,8 +209,12 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                     logger.info("classified_next_page=banned_number via %s", matched_banned)
                 return False, "banned_number"
 
+            if _match_any(xml, phone_invalid_keys):
+                saw_blocking_marker = True
+
             matched_didnt_get = _match_any(xml, didnt_get_code_keys)
             if matched_didnt_get:
+                saw_blocking_marker = True
                 _fail_and_move(
                     phone_key,
                     "didnt_get_code",
@@ -250,13 +273,51 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 logger.debug("code prompt check failed: %s", exc)
         time.sleep(current_interval)
 
-    update_account_record(
+    matched_email, matched_marker = detect_email_prompt_snapshot(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        attempts=1,
+        interval=0.5,
+    )
+    if matched_email:
+        if logger:
+            logger.info("telegram_email_prompt_strict_match markers=%s", matched_marker or "marker_unknown")
+            logger.info("classified_next_page=email_prompt via timeout_snapshot %s", matched_marker or "marker_unknown")
+        hard_fail_email_prompt(
+            phone_key=phone_key,
+            adb=adb,
+            serial=serial,
+            logger=logger,
+        )
+        return False, "email_prompt"
+
+    final_elapsed = time.time() - started_at
+    if not saw_blocking_marker and dump_timeout_failures >= 2 and _is_telegram_foreground_fallback(adb=adb, serial=serial, logger=logger):
+        if logger:
+            logger.info(
+                "telegram_code_screen_fallback_engaged reason=timeout_with_dump_failures elapsed=%.1fs dump_timeouts=%s",
+                final_elapsed,
+                dump_timeout_failures,
+            )
+            logger.info("telegram_code_screen_soft_assume_code_waiting")
+        update_account_record(
+            phone_key,
+            {
+                "status": "TG_CODE_REQUESTED",
+                "state": "TG_CODE_REQUESTED",
+                "telegram": {"phone_entered": True, "code_requested": True},
+            },
+        )
+        return True, "code_waiting_possible"
+
+    _fail_and_move(
         phone_key,
-        {
-            "status": "TG_CODE_WAIT_TIMEOUT",
-            "state": "TG_CODE_WAIT_TIMEOUT",
-            "telegram": {"phone_entered": True, "code_requested": True},
-        },
+        "code_prompt_timeout",
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        uninstall=True,
     )
     if logger:
         logger.info("classified_next_page=code_prompt_timeout")
@@ -305,7 +366,7 @@ def detect_email_prompt_snapshot(
                 logger.info("telegram_ui_dump_safe_failed reason=%s", dump_reason)
             time.sleep(interval)
             continue
-        matched = _match_any(xml, EMAIL_PROMPT_MARKERS)
+        matched = _match_email_prompt_strict(xml)
         if matched:
             return True, matched
         time.sleep(interval)
@@ -329,6 +390,28 @@ def hard_fail_email_prompt(
         logger=logger,
         uninstall=True,
     )
+
+
+def _match_email_prompt_strict(text: str) -> str | None:
+    text_low = (text or "").lower()
+    for marker in STRICT_EMAIL_PROMPT_MARKERS:
+        marker_low = marker.lower()
+        if marker_low and marker_low in text_low:
+            return marker
+    return None
+
+
+def _is_telegram_foreground_fallback(*, adb: ADBClient, serial: str | None, logger=None) -> bool:
+    if not serial:
+        return False
+    try:
+        focus = adb.shell("dumpsys window windows", device=serial, timeout=6) or ""
+    except Exception as exc:
+        if logger:
+            logger.debug("telegram foreground fallback check failed: %s", exc)
+        return False
+    focus_low = focus.lower()
+    return ("org.telegram.messenger" in focus_low) or ("org.telegram.messenger.web" in focus_low)
 
 
 def _maybe_uninstall_telegram(*, adb: ADBClient, serial: str | None, phone_key: str, logger=None) -> None:
@@ -553,7 +636,7 @@ def enter_sms_code_from_fivesim(
                 "telegram": {"phone_entered": True, "code_requested": True, "code_received": True},
             },
         )
-        ok = _submit_sms_code_best_effort(
+        ok, submit_reason = _submit_sms_code_best_effort(
             adb=adb,
             serial=serial,
             code=existing_code,
@@ -581,13 +664,13 @@ def enter_sms_code_from_fivesim(
             return True, None
         _fail_and_move(
             phone_key,
-            "sms_code_input_failed",
+            submit_reason or "sms_code_input_failed",
             adb=adb,
             serial=serial,
             logger=logger,
             uninstall=True,
         )
-        return False, "sms_code_input_failed"
+        return False, submit_reason or "sms_code_input_failed"
 
     end = time.time() + timeout
     last_status = None
@@ -649,13 +732,14 @@ def enter_sms_code_from_fivesim(
                     "telegram": {"phone_entered": True, "code_requested": True, "code_received": True},
                 },
             )
-            if _submit_sms_code_best_effort(
+            submit_ok, submit_reason = _submit_sms_code_best_effort(
                 adb=adb,
                 serial=serial,
                 code=code,
                 phone_key=phone_key,
                 logger=logger,
-            ):
+            )
+            if submit_ok:
                 update_account_record(
                     phone_key,
                     {
@@ -686,13 +770,13 @@ def enter_sms_code_from_fivesim(
                 return True, None
             _fail_and_move(
                 phone_key,
-                "sms_code_input_failed",
+                submit_reason or "sms_code_input_failed",
                 adb=adb,
                 serial=serial,
                 logger=logger,
                 uninstall=True,
             )
-            return False, "sms_code_input_failed"
+            return False, submit_reason or "sms_code_input_failed"
 
         status_upper = (order.status or "").upper()
         if status_upper == "RECEIVED" and sms_count == 0:
@@ -830,14 +914,35 @@ def _submit_sms_code_best_effort(
     code: str,
     phone_key: str,
     logger=None,
-) -> bool:
+) -> tuple[bool, str | None]:
     foreground_ok = _ensure_telegram_foreground_for_sms(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+    if not foreground_ok:
+        if logger:
+            logger.info("sms_code_phase_foreground_retry phone_key=%s", phone_key)
+        foreground_ok = _ensure_telegram_foreground_for_sms(adb=adb, serial=serial, phone_key=phone_key, logger=logger)
+    if not foreground_ok:
+        foreground_ok = _foreground_recovery_check_for_sms(
+            adb=adb,
+            serial=serial,
+            phone_key=phone_key,
+            logger=logger,
+        )
+        if foreground_ok and logger:
+            logger.info("sms_code_phase_foreground_fallback_focus_ok phone_key=%s", phone_key)
     if logger:
         logger.info(
             "sms_code_phase_prepare_input phone_key=%s telegram_foreground=%s",
             phone_key,
             foreground_ok,
         )
+    if not foreground_ok:
+        if logger:
+            logger.warning(
+                "sms_code_phase_input_aborted_not_foreground phone_key=%s reason=%s",
+                phone_key,
+                "sms_code_input_app_not_foreground",
+            )
+        return False, "sms_code_input_app_not_foreground"
     update_account_record(
         phone_key,
         {
@@ -846,8 +951,9 @@ def _submit_sms_code_best_effort(
             "telegram": {"phone_entered": True, "code_requested": True, "code_submitted": True},
         },
     )
-    # Even if foreground detection is weak, still attempt focus+type on likely code field.
-    return _enter_and_verify_code(adb, serial, code, phone_key=phone_key, logger=logger)
+    if _enter_and_verify_code(adb, serial, code, phone_key=phone_key, logger=logger):
+        return True, None
+    return False, "sms_code_input_failed"
 
 
 def _ensure_telegram_foreground_for_sms(*, adb: ADBClient, serial: str, phone_key: str | None, logger=None) -> bool:
@@ -859,14 +965,18 @@ def _ensure_telegram_foreground_for_sms(*, adb: ADBClient, serial: str, phone_ke
         return True
 
     try:
-        adb.shell(f"am start -W -n {launcher}", device=serial)
+        adb.shell(f"am start -W -n {launcher}", device=serial, timeout=12)
         if logger:
             logger.info("sms_code_phase_foreground am_start package=%s launcher=%s", package, launcher)
     except Exception as exc:
         if logger:
             logger.debug("sms_code_phase_foreground am_start failed: %s", exc)
         try:
-            adb.shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1", device=serial)
+            adb.shell(
+                f"monkey -p {package} -c android.intent.category.LAUNCHER 1",
+                device=serial,
+                timeout=12,
+            )
             if logger:
                 logger.info("sms_code_phase_foreground monkey package=%s", package)
         except Exception as monkey_exc:
@@ -874,6 +984,30 @@ def _ensure_telegram_foreground_for_sms(*, adb: ADBClient, serial: str, phone_ke
                 logger.debug("sms_code_phase_foreground monkey failed: %s", monkey_exc)
 
     time.sleep(2.0)
+    return _is_package_visible_in_dump(adb=adb, serial=serial, package=package)
+
+
+def _foreground_recovery_check_for_sms(*, adb: ADBClient, serial: str, phone_key: str | None, logger=None) -> bool:
+    cfg = load_telegram_config()
+    package = _resolve_telegram_package(phone_key, cfg.package)
+    launcher = cfg.launcher_activity or f"{package}/.DefaultIcon"
+
+    if _is_package_visible_in_dump(adb=adb, serial=serial, package=package):
+        return True
+
+    try:
+        adb.shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1", device=serial, timeout=10)
+    except Exception:
+        pass
+    time.sleep(1.0)
+    if _is_package_visible_in_dump(adb=adb, serial=serial, package=package):
+        return True
+
+    try:
+        adb.shell(f"am start -W -n {launcher}", device=serial, timeout=10)
+    except Exception:
+        pass
+    time.sleep(1.0)
     return _is_package_visible_in_dump(adb=adb, serial=serial, package=package)
 
 
@@ -888,22 +1022,46 @@ def _resolve_telegram_package(phone_key: str | None, default_package: str) -> st
 
 
 def _is_package_visible_in_dump(*, adb: ADBClient, serial: str, package: str) -> bool:
-    try:
-        adb.shell("uiautomator dump /sdcard/tg_sms_phase_focus.xml", device=serial)
-        xml = adb.shell("cat /sdcard/tg_sms_phase_focus.xml", device=serial) or ""
-        return package in xml
-    except Exception:
+    package_low = (package or "").lower()
+    if not package_low:
         return False
+    try:
+        adb.shell("uiautomator dump /sdcard/tg_sms_phase_focus.xml", device=serial, timeout=8)
+        xml = adb.shell("cat /sdcard/tg_sms_phase_focus.xml", device=serial, timeout=8) or ""
+        if package_low in xml.lower():
+            return True
+    except Exception:
+        pass
+
+    for cmd in ("dumpsys window windows", "dumpsys activity activities"):
+        try:
+            out = adb.shell(cmd, device=serial, timeout=8) or ""
+        except Exception:
+            continue
+        out_low = out.lower()
+        if package_low in out_low:
+            return True
+        if "mcurrentfocus" in out_low and "org.telegram.messenger" in out_low:
+            return True
+        if "mresumedactivity" in out_low and "org.telegram.messenger" in out_low:
+            return True
+    return False
 
 
-def _focus_code_field(adb: ADBClient, serial: str, logger=None) -> None:
+def _focus_code_field(adb: ADBClient, serial: str, logger=None) -> bool:
     # Best-effort tap to ensure focus on code input.
     try:
-        adb.shell("input tap 540 900", device=serial)
+        adb.shell("input tap 540 900", device=serial, timeout=6)
         time.sleep(0.4)
+        return True
+    except subprocess.TimeoutExpired as exc:
+        if logger:
+            logger.warning("sms_code_phase_adb_timeout step=focus_code_field error=%s", exc)
+        return False
     except Exception as exc:
         if logger:
             logger.debug("focus tap failed: %s", exc)
+        return False
 
 
 def _type_code(adb: ADBClient, serial: str, code: str, logger=None) -> bool:
@@ -912,21 +1070,25 @@ def _type_code(adb: ADBClient, serial: str, code: str, logger=None) -> bool:
         return False
     try:
         # ensure focus and clear existing digits
-        adb.shell("input keyevent 122", device=serial)  # MOVE_HOME
+        adb.shell("input keyevent 122", device=serial, timeout=6)  # MOVE_HOME
         for _ in range(12):
-            adb.shell("input keyevent 67", device=serial)  # DEL/BACKSPACE
+            adb.shell("input keyevent 67", device=serial, timeout=4)  # DEL/BACKSPACE
         time.sleep(0.2)
 
         # type digit-by-digit to reduce drop risk
         for ch in code:
-            adb.shell(f"input text {ch}", device=serial)
+            adb.shell(f"input text {ch}", device=serial, timeout=4)
             time.sleep(0.15)
 
-        adb.shell("input keyevent 66", device=serial)  # ENTER
+        adb.shell("input keyevent 66", device=serial, timeout=6)  # ENTER
         time.sleep(0.8)
         if logger:
             logger.info("Entered SMS code into Telegram.")
         return True
+    except subprocess.TimeoutExpired as exc:
+        if logger:
+            logger.warning("sms_code_phase_adb_timeout step=type_code error=%s", exc)
+        return False
     except Exception as exc:
         if logger:
             logger.warning("failed to enter code: %s", exc)
@@ -1189,7 +1351,8 @@ def _enter_and_verify_code(adb: ADBClient, serial: str, code: str, phone_key: st
             )
         return True
 
-    _focus_code_field(adb, serial, logger)
+    if not _focus_code_field(adb, serial, logger):
+        return False
     if not _type_code(adb, serial, code, logger):
         return False
 

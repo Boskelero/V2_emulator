@@ -44,12 +44,37 @@ def fetch_mytelegram_login_code(
     adb,
     serial: str | None,
     backend=None,
+    mytelegram_rate_limited: bool = False,
     logger=None,
 ) -> tuple[Optional[str], Optional[str]]:
+    candidates, reason = fetch_mytelegram_login_code_candidates(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        mytelegram_rate_limited=mytelegram_rate_limited,
+        logger=logger,
+    )
+    if not candidates:
+        return None, reason or "telegram_code_not_found"
+    return candidates[0], None
+
+
+def fetch_mytelegram_login_code_candidates(
+    *,
+    adb,
+    serial: str | None,
+    backend=None,
+    mytelegram_rate_limited: bool = False,
+    logger=None,
+) -> tuple[list[str], Optional[str]]:
     if not adb:
-        return None, "no_adb"
+        return [], "no_adb"
     if not serial:
-        return None, "no_serial"
+        return [], "no_serial"
+    if mytelegram_rate_limited:
+        if logger:
+            logger.warning("mytelegram_code_fetch_skipped_rate_limited")
+        return [], "mytelegram_rate_limited"
 
     if logger:
         logger.info("mytelegram_code_fetch_fixed_path_start")
@@ -64,7 +89,7 @@ def fetch_mytelegram_login_code(
         package=package,
     )
     if not ok_fg:
-        return None, "telegram_not_foreground"
+        return [], "telegram_not_foreground"
 
     time.sleep(MYTELEGRAM_WAIT_BEFORE_INTERACTION_SECONDS)
 
@@ -80,11 +105,11 @@ def fetch_mytelegram_login_code(
         logger.info("mytelegram_code_value_tap x=%s y=%s", code_x, code_y)
     time.sleep(MYTELEGRAM_WAIT_AFTER_CODE_TAP_SECONDS)
 
-    ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
-    if ui_code:
+    ui_codes = _extract_codes_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    if ui_codes:
         if logger:
             logger.info("mytelegram_code_fetch_success")
-        return ui_code, None
+        return ui_codes, None
 
     for attempt in range(1, MYTELEGRAM_CLIPBOARD_ATTEMPTS + 1):
         if logger:
@@ -95,12 +120,12 @@ def fetch_mytelegram_login_code(
             if code:
                 if logger:
                     logger.info("mytelegram_code_fetch_success")
-                return code, None
-            return None, "telegram_code_not_found"
+                return [code], None
+            return [], "telegram_code_not_found"
         if attempt < MYTELEGRAM_CLIPBOARD_ATTEMPTS:
             time.sleep(MYTELEGRAM_CLIPBOARD_WAIT_SECONDS)
 
-    return None, "clipboard_empty"
+    return [], "clipboard_empty"
 
 
 def _read_clipboard_text(*, adb, serial: str, logger=None) -> Optional[str]:
@@ -141,6 +166,11 @@ def _read_clipboard_text(*, adb, serial: str, logger=None) -> Optional[str]:
 
 
 def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Optional[str]:
+    ranked = _extract_codes_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    return ranked[0] if ranked else None
+
+
+def _extract_codes_from_current_chat_ui(*, adb, serial: str, logger=None) -> list[str]:
     remote_path = f"/sdcard/mytelegram_code_flow_chat_{int(time.time())}.xml"
     try:
         adb.shell(f"uiautomator dump {remote_path}", device=serial)
@@ -149,14 +179,14 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
     except Exception as exc:
         if logger:
             logger.debug("mytelegram_code_ui_dump_failed error=%s", exc)
-        return None
+        return []
 
     candidates = _extract_visible_text_candidates(xml)
     if logger:
         logger.info("mytelegram_code_ui_text_candidates count=%s", len(candidates))
 
     if not candidates:
-        return None
+        return []
 
     raw_candidates: list[str] = []
     for idx, value in enumerate(candidates):
@@ -168,18 +198,18 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
 
     valid_candidates = _filter_valid_token_candidates(raw_candidates, logger=logger)
     if not valid_candidates:
-        return None
+        return []
 
-    best_candidate = _rank_and_select_confirmation_candidate(valid_candidates, " ".join(candidates), logger=logger)
-    if not best_candidate:
-        return None
+    ranked_candidates = _rank_confirmation_candidates(valid_candidates, " ".join(candidates), logger=logger)
+    if not ranked_candidates:
+        return []
 
     if logger:
         logger.info("mytelegram_code_direct_text_match_found")
-        if len(valid_candidates) > 1:
-            logger.info("mytelegram_code_multiple_candidates_found values=%s", valid_candidates)
-        logger.info("mytelegram_code_direct_text_extracted=%s", best_candidate)
-    return best_candidate
+        if len(ranked_candidates) > 1:
+            logger.info("mytelegram_code_multiple_candidates_found values=%s", ranked_candidates)
+        logger.info("mytelegram_code_direct_text_extracted=%s", ranked_candidates[0])
+    return ranked_candidates
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:
@@ -316,8 +346,18 @@ def _rank_and_select_confirmation_candidate(
     *,
     logger=None,
 ) -> Optional[str]:
+    ranked = _rank_confirmation_candidates(valid_candidates, source_text, logger=logger)
+    return ranked[0] if ranked else None
+
+
+def _rank_confirmation_candidates(
+    valid_candidates: list[str],
+    source_text: str,
+    *,
+    logger=None,
+) -> list[str]:
     if not valid_candidates:
-        return None
+        return []
 
     source_low = (source_text or "").lower()
     scored: list[tuple[str, int, int, int]] = []
@@ -327,10 +367,9 @@ def _rank_and_select_confirmation_candidate(
 
     scored.sort(key=lambda item: (0 if item[2] >= 0 else 1, -item[1], item[2] if item[2] >= 0 else 10**9, item[3]))
     if logger:
-        ranked_values = [f"{token}:{score}" for token, score, _, _ in scored]
+        ranked_values = [f"{token}:score={score}:ctx={ctx}:order={order}" for token, score, ctx, order in scored]
         logger.info("mytelegram_code_ranked_candidates values=%s", ranked_values)
-        logger.info("mytelegram_code_best_candidate=%s", scored[0][0])
-    return scored[0][0]
+    return [token for token, _, _, _ in scored]
 
 
 def _score_confirmation_candidate(token: str, source_low: str) -> tuple[int, int]:

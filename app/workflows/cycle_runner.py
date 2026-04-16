@@ -16,7 +16,7 @@ from app.features.sockstun import ensure_sockstun_installed, load_sockstun_confi
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import check_proxy_ip_allowed
-from app.features.my_telegram_local_browser.controller import run_local_browser_mytelegram_flow
+from app.features.my_telegram_local_browser.controller import run_proxied_mytelegram_full_flow
 from app.features.session.controller import build_session
 
 
@@ -992,23 +992,24 @@ class CycleRunner:
     # Outcome helpers ----------------------------------------------------
     def _handle_telegram_success(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> CycleResult:
         """
-        After Telegram login, run local desktop-browser my.telegram flow,
+        After Telegram login, run proxied HTTP my.telegram flow,
         then session build based on session_type.
         """
         phone_key = self._current_phone_key()
-        local_logger = self.logger.getChild("my_telegram.local_browser")
-        self.logger.info("Switching to local browser my.telegram flow")
-        local_ok, local_reason = run_local_browser_mytelegram_flow(
+        local_logger = self.logger.getChild("my_telegram.proxied_browser")
+        self.logger.info("Switching to proxied HTTP my.telegram flow")
+        local_ok, local_reason = run_proxied_mytelegram_full_flow(
             backend=backend,
             instance_name=runtime_name,
             adb=backend.adb if backend else None,
             serial=serial,
             logger=local_logger,
+            headless=True,
         )
         if local_ok:
-            self.logger.info("Local browser flow success")
+            self.logger.info("Proxied HTTP browser flow success")
         else:
-            self.logger.warning("Local browser flow failed: reason=%s", local_reason)
+            self.logger.warning("Proxied HTTP browser flow failed: reason=%s", local_reason)
 
         session_type = self._current_session_type()
         self.logger.info("session_build_mode=%s", session_type)

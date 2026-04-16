@@ -43,8 +43,8 @@ def start_controller(adb: ADBClient, serial: str | None, logger=None) -> tuple[b
     hard_stop_reasons = {"email_prompt", "banned_number", "didnt_get_code", "code_prompt_timeout"}
     if not wait_ok and wait_reason in hard_stop_reasons:
         if wait_reason == "code_prompt_timeout" and logger:
-            logger.warning("telegram_code_prompt_timeout_fast_fail")
-            logger.info("telegram_returning_reason=code_prompt_timeout")
+            logger.warning("telegram_hard_stop reason=%s", wait_reason)
+            logger.info("telegram_returning_reason=%s", wait_reason)
         return False, wait_reason
 
     snapshot = _sms_phase_snapshot(phone_key=phone_key, provided_order_id=order_id)

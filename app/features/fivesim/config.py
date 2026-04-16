@@ -63,7 +63,7 @@ def load_fivesim_config(
         return env.get(key, "") or data.get(key.lower(), default) or default
 
     api_key = env.get("FIVESIM_API_KEY") or data.get("api_key")
-    default_country = _env("FIVESIM_COUNTRY", "netherlands")
+    default_country = _env("FIVESIM_COUNTRY", "england")
     default_operator = _env("FIVESIM_OPERATOR", "any")
     default_product = _env("FIVESIM_SERVICE", "telegram")
     base_url = _env("FIVESIM_BASE_URL", "https://5sim.net")
