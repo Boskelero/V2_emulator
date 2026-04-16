@@ -14,7 +14,7 @@ WAIT_BEFORE_INTERACTION_SECONDS = 6.5
 WAIT_AFTER_CHAT_TAP_SECONDS = 1.2
 WAIT_AFTER_LONG_PRESS_SECONDS = 1.0
 WAIT_AFTER_COPY_TAP_SECONDS = 0.8
-FIXED_CHAT_OPEN_TAP_XY = (550, 530)
+FIXED_CHAT_OPEN_TAP_XY = (500, 490)
 FIXED_CHAT_OPEN_WAIT_SECONDS = 3.5
 FIXED_MESSAGE_LONG_PRESS_XY = (550, 1400)
 FIXED_COPY_TAP_XY = (675, 155)
@@ -34,6 +34,23 @@ BUBBLE_MIN_WIDTH_PX = 140
 LOGIN_CODE_TEXT_TERMS = ("web login code", "login code", "my.telegram.org", "confirmation code")
 ROW_HINT_TERMS = ("web login code", "my.telegram.org", "dear", "service notifications")
 ROW_GROUP_TOLERANCE_PX = 28
+PREP_SETTLE_SECONDS = 2.5
+PREP_CHAT_WAIT_SECONDS = 2.8
+ZERO_CANDIDATES_RETRY_WAIT_SECONDS = 2.8
+CHAT_SCREEN_MARKERS = (
+    "message",
+    "attach media",
+    "record voice message",
+    "emoji",
+    "stickers",
+    "gifs",
+)
+LAUNCHER_HOME_MARKERS = (
+    "ld store",
+    "system apps",
+    "folder:",
+    "sockstun",
+)
 
 
 def fetch_telegram_login_code(
@@ -62,6 +79,14 @@ def fetch_telegram_login_code(
     if logger:
         logger.info("session_code_flow_wait_before_interaction=%.1fs", WAIT_BEFORE_INTERACTION_SECONDS)
     time.sleep(WAIT_BEFORE_INTERACTION_SECONDS)
+    prep_ok, prep_reason = _prepare_telegram_for_code_read(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        logger=logger,
+    )
+    if not prep_ok:
+        return None, prep_reason or "telegram_not_foreground"
 
     if prefer_fixed_path:
         if logger:
@@ -69,6 +94,8 @@ def fetch_telegram_login_code(
         code, reason = _try_extract_code_via_fixed_path(
             adb=adb,
             serial=serial,
+            backend=backend,
+            chat_already_opened=True,
             logger=logger,
         )
         if code:
@@ -139,11 +166,59 @@ def _try_extract_code_via_selector_path(*, adb, serial: str, logger=None, attemp
         logger.info("session_code_flow_chat_opened_wait=%.1fs", WAIT_AFTER_CHAT_TAP_SECONDS)
     time.sleep(WAIT_AFTER_CHAT_TAP_SECONDS)
 
-    ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    if not _ensure_inside_telegram_chat_or_recover(
+        adb=adb,
+        serial=serial,
+        backend=None,
+        use_fixed_tap=False,
+        logger=logger,
+    ):
+        return None, "session_not_in_telegram_chat"
+
+    ui_code, ui_count, wrong_screen = _extract_code_from_current_chat_ui(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        return_count=True,
+    )
     if ui_code:
         if logger:
             logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
         return ui_code, None
+    if ui_count == 0 or wrong_screen:
+        if logger:
+            if ui_count == 0:
+                logger.info("session_code_flow_zero_candidates_retry")
+            logger.info("session_code_flow_reopen_chat_retry")
+        if wrong_screen:
+            if logger:
+                logger.info("session_code_flow_recover_reopen_telegram")
+            _ensure_telegram_foreground(
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                backend=None,
+                instance_name=None,
+                package=load_telegram_config().package,
+            )
+        _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
+        time.sleep(ZERO_CANDIDATES_RETRY_WAIT_SECONDS)
+        ui_code, second_count, second_wrong_screen = _extract_code_from_current_chat_ui(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            return_count=True,
+        )
+        if logger:
+            logger.info("session_code_flow_second_ui_dump_count=%s", second_count)
+        if ui_code:
+            if logger:
+                logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
+            return ui_code, None
+        if second_wrong_screen:
+            if logger:
+                logger.info("session_code_flow_abort_not_in_chat")
+            return None, "session_not_in_telegram_chat"
 
     if logger:
         logger.info("session_code_flow_falling_back_to_clipboard")
@@ -159,20 +234,80 @@ def _try_extract_code_via_selector_path(*, adb, serial: str, logger=None, attemp
     return _extract_code_from_clipboard(adb=adb, serial=serial, logger=logger)
 
 
-def _try_extract_code_via_fixed_path(*, adb, serial: str, logger=None) -> tuple[Optional[str], Optional[str]]:
-    opened, open_reason = _open_telegram_service_chat_fixed_tap(adb=adb, serial=serial, logger=logger)
-    if not opened:
-        return None, open_reason or "telegram_service_chat_not_found"
+def _try_extract_code_via_fixed_path(
+    *,
+    adb,
+    serial: str,
+    backend=None,
+    chat_already_opened: bool = False,
+    logger=None,
+) -> tuple[Optional[str], Optional[str]]:
+    if not chat_already_opened:
+        opened, open_reason = _open_telegram_service_chat_fixed_tap(
+            adb=adb,
+            serial=serial,
+            backend=backend,
+            logger=logger,
+        )
+        if not opened:
+            return None, open_reason or "telegram_service_chat_not_found"
+        if logger:
+            logger.info("session_code_flow_chat_fixed_wait=3.5s")
+        time.sleep(FIXED_CHAT_OPEN_WAIT_SECONDS)
 
-    if logger:
-        logger.info("session_code_flow_chat_fixed_wait=3.5s")
-    time.sleep(FIXED_CHAT_OPEN_WAIT_SECONDS)
+    if not _ensure_inside_telegram_chat_or_recover(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        use_fixed_tap=True,
+        logger=logger,
+    ):
+        return None, "session_not_in_telegram_chat"
 
-    ui_code = _extract_code_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    ui_code, ui_count, wrong_screen = _extract_code_from_current_chat_ui(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        return_count=True,
+    )
     if ui_code:
         if logger:
             logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
         return ui_code, None
+    if ui_count == 0 or wrong_screen:
+        if logger:
+            if ui_count == 0:
+                logger.info("session_code_flow_zero_candidates_retry")
+            logger.info("session_code_flow_reopen_chat_retry")
+        if wrong_screen:
+            if logger:
+                logger.info("session_code_flow_recover_reopen_telegram")
+            _ensure_telegram_foreground(
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                backend=backend,
+                instance_name=None,
+                package=load_telegram_config().package,
+            )
+        _open_telegram_service_chat_fixed_tap(adb=adb, serial=serial, backend=backend, logger=logger)
+        time.sleep(ZERO_CANDIDATES_RETRY_WAIT_SECONDS)
+        ui_code, second_count, second_wrong_screen = _extract_code_from_current_chat_ui(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            return_count=True,
+        )
+        if logger:
+            logger.info("session_code_flow_second_ui_dump_count=%s", second_count)
+        if ui_code:
+            if logger:
+                logger.info("session_code_flow_extracted_code source=ui_dump code=%s", ui_code)
+            return ui_code, None
+        if second_wrong_screen:
+            if logger:
+                logger.info("session_code_flow_abort_not_in_chat")
+            return None, "session_not_in_telegram_chat"
 
     if logger:
         logger.info("session_code_flow_falling_back_to_clipboard")
@@ -191,6 +326,164 @@ def _try_extract_code_via_fixed_path(*, adb, serial: str, logger=None) -> tuple[
         max_wait=1.2,
         log_attempts=True,
     )
+
+
+def _prepare_telegram_for_code_read(*, adb, serial: str, backend=None, logger=None) -> tuple[bool, Optional[str]]:
+    if logger:
+        logger.info("session_code_flow_prep_start")
+    package = load_telegram_config().package
+    ok_fg = _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=package,
+    )
+    if not ok_fg:
+        return False, "telegram_not_foreground"
+    if logger:
+        logger.info("session_code_flow_prep_foreground_ok")
+    time.sleep(PREP_SETTLE_SECONDS)
+    if _is_chat_list_or_dashboard_visible(adb=adb, serial=serial, logger=logger):
+        if logger:
+            logger.info("session_code_flow_prep_chat_list_verified")
+    else:
+        _dismiss_session_telegram_popups(adb=adb, serial=serial, logger=logger)
+        if _is_chat_list_or_dashboard_visible(adb=adb, serial=serial, logger=logger):
+            if logger:
+                logger.info("session_code_flow_prep_chat_list_verified")
+        else:
+            if logger:
+                logger.info("session_code_flow_recover_reopen_telegram")
+            _ensure_telegram_foreground(
+                adb=adb,
+                serial=serial,
+                logger=logger,
+                backend=backend,
+                instance_name=None,
+                package=package,
+            )
+            if not _is_chat_list_or_dashboard_visible(adb=adb, serial=serial, logger=logger):
+                _dismiss_session_telegram_popups(adb=adb, serial=serial, logger=logger)
+                if _is_chat_list_or_dashboard_visible(adb=adb, serial=serial, logger=logger):
+                    if logger:
+                        logger.info("session_code_flow_prep_chat_list_verified")
+    opened, open_reason = _open_telegram_service_chat_fixed_tap(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        logger=logger,
+    )
+    if not opened:
+        return False, open_reason or "telegram_service_chat_not_found"
+    time.sleep(PREP_CHAT_WAIT_SECONDS)
+    if not _ensure_inside_telegram_chat_or_recover(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        use_fixed_tap=True,
+        logger=logger,
+    ):
+        return False, "session_not_in_telegram_chat"
+    return True, None
+
+
+def _is_chat_list_or_dashboard_visible(*, adb, serial: str, logger=None) -> bool:
+    ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="prep_dashboard")
+    if not ui_xml:
+        return False
+    candidates = _extract_visible_text_candidates(ui_xml)
+    if not candidates:
+        return False
+    joined = " ".join(candidates).lower()
+    if _contains_launcher_home_markers(joined):
+        return False
+    return any(term in joined for term in HEADER_TEXT_TERMS)
+
+
+def _dismiss_session_telegram_popups(*, adb, serial: str, logger=None) -> None:
+    if logger:
+        logger.info("session_code_flow_prep_popup_dismiss_start")
+    actions = [
+        "input tap 850 1430",
+        "input tap 820 1100",
+        "input tap 820 1100",
+        "input keyevent 4",
+    ]
+    for command in actions:
+        try:
+            adb.shell(command, device=serial)
+        except Exception:
+            pass
+        time.sleep(0.35)
+    if logger:
+        logger.info("session_code_flow_prep_popup_dismiss_done")
+
+
+def _ensure_inside_telegram_chat_or_recover(
+    *,
+    adb,
+    serial: str,
+    backend=None,
+    use_fixed_tap: bool,
+    logger=None,
+) -> bool:
+    if _is_inside_telegram_chat_screen(adb=adb, serial=serial, logger=logger):
+        return True
+    if logger:
+        logger.info("session_code_flow_recover_reopen_telegram")
+    _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=load_telegram_config().package,
+    )
+    _dismiss_session_telegram_popups(adb=adb, serial=serial, logger=logger)
+    if logger:
+        logger.info("session_code_flow_recover_reopen_chat")
+    if use_fixed_tap:
+        opened, _ = _open_telegram_service_chat_fixed_tap(adb=adb, serial=serial, backend=backend, logger=logger)
+    else:
+        opened, _ = _open_telegram_service_chat(adb=adb, serial=serial, logger=logger)
+    if not opened:
+        if logger:
+            logger.info("session_code_flow_abort_not_in_chat")
+        return False
+    time.sleep(PREP_CHAT_WAIT_SECONDS)
+    if _is_inside_telegram_chat_screen(adb=adb, serial=serial, logger=logger):
+        return True
+    if logger:
+        logger.info("session_code_flow_abort_not_in_chat")
+    return False
+
+
+def _is_inside_telegram_chat_screen(*, adb, serial: str, logger=None) -> bool:
+    ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="chat_screen_verify")
+    if not ui_xml:
+        if logger:
+            logger.info("session_code_flow_chat_screen_not_verified")
+        return False
+    candidates = _extract_visible_text_candidates(ui_xml)
+    joined = " ".join(candidates).lower()
+    if _contains_launcher_home_markers(joined):
+        if logger:
+            logger.info("session_code_flow_chat_screen_not_verified")
+        return False
+    if any(marker in joined for marker in CHAT_SCREEN_MARKERS):
+        if logger:
+            logger.info("session_code_flow_chat_screen_verified")
+        return True
+    if logger:
+        logger.info("session_code_flow_chat_screen_not_verified")
+    return False
+
+
+def _contains_launcher_home_markers(text_low: str) -> bool:
+    low = (text_low or "").lower()
+    return any(marker in low for marker in LAUNCHER_HOME_MARKERS)
 
 
 def _extract_code_from_clipboard(*, adb, serial: str, logger=None) -> tuple[Optional[str], Optional[str]]:
@@ -243,7 +536,7 @@ def _extract_code_from_clipboard_with_retries(
     return None, "clipboard_empty"
 
 
-def _open_telegram_service_chat_fixed_tap(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
+def _open_telegram_service_chat_fixed_tap(*, adb, serial: str, backend=None, logger=None) -> tuple[bool, Optional[str]]:
     x, y = FIXED_CHAT_OPEN_TAP_XY
     try:
         adb.shell(f"input tap {x} {y}", device=serial)
@@ -251,7 +544,55 @@ def _open_telegram_service_chat_fixed_tap(*, adb, serial: str, logger=None) -> t
         return False, "telegram_service_chat_not_found"
     if logger:
         logger.info("session_code_flow_open_chat_fixed_tap x=%s y=%s", x, y)
-    return True, None
+
+    post_tap_ok = _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=load_telegram_config().package,
+    )
+    if post_tap_ok:
+        if logger:
+            logger.info("session_code_flow_post_tap_foreground_ok")
+        return True, None
+
+    if logger:
+        logger.info("session_code_flow_post_tap_foreground_lost")
+        logger.info("session_code_flow_recover_reopen_telegram")
+    recovered = _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=load_telegram_config().package,
+    )
+    if not recovered:
+        return False, "telegram_not_foreground_after_chat_tap"
+
+    if logger:
+        logger.info("session_code_flow_recover_reopen_chat")
+    try:
+        adb.shell(f"input tap {x} {y}", device=serial)
+    except Exception:
+        return False, "telegram_service_chat_not_found"
+    post_retry_ok = _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=load_telegram_config().package,
+    )
+    if post_retry_ok:
+        if logger:
+            logger.info("session_code_flow_post_tap_foreground_ok")
+        return True, None
+    if logger:
+        logger.info("session_code_flow_post_tap_foreground_lost")
+    return False, "telegram_not_foreground_after_chat_tap"
 
 
 def _long_press_code_message_fixed(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:
@@ -587,7 +928,13 @@ def _capture_ui_debug_dump(*, adb, serial: str, logger=None, tag: str) -> None:
             logger.debug("session_code_flow_ui_dump_failed tag=%s error=%s", tag, exc)
 
 
-def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Optional[str]:
+def _extract_code_from_current_chat_ui(
+    *,
+    adb,
+    serial: str,
+    logger=None,
+    return_count: bool = False,
+) -> Optional[str] | tuple[Optional[str], int, bool]:
     remote_path = f"/sdcard/session_code_flow_chat_{int(time.time())}.xml"
     try:
         adb.shell(f"uiautomator dump {remote_path}", device=serial)
@@ -596,9 +943,11 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
     except Exception as exc:
         if logger:
             logger.debug("session_code_flow_ui_extract_dump_failed error=%s", exc)
-        return None
+        return (None, 0, False) if return_count else None
 
     candidates = _extract_visible_text_candidates(xml)
+    joined_candidates = " ".join(candidates)
+    wrong_screen = _contains_launcher_home_markers(joined_candidates)
     if logger:
         logger.info(
             "session_code_flow_ui_text_candidates count=%s preview=%s",
@@ -633,7 +982,7 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
                 matched_codes.append(fallback)
 
     if not matched_codes:
-        return None
+        return (None, len(candidates), wrong_screen) if return_count else None
 
     ordered_codes: list[str] = []
     seen_codes: set[str] = set()
@@ -644,14 +993,14 @@ def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Opti
         ordered_codes.append(code)
 
     if not ordered_codes:
-        return None
+        return (None, len(candidates), wrong_screen) if return_count else None
 
     latest_code = ordered_codes[-1]
     if logger:
         if len(ordered_codes) > 1:
             logger.info("session_code_flow_multiple_codes_found codes=%s", ordered_codes)
         logger.info("session_code_flow_direct_text_code_extracted_latest=%s", latest_code)
-    return latest_code
+    return (latest_code, len(candidates), wrong_screen) if return_count else latest_code
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:

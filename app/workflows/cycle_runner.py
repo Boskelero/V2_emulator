@@ -12,6 +12,7 @@ from app.features.telegram import (
 )
 from app.features.telegram.flow.controller import start_controller
 from app.features.telegram.flow.foreground import _ensure_telegram_foreground
+from app.features.telegram.actions.clear_chats import clear_all_telegram_chats
 from app.features.browser.actions.state_store import load_browser_state, save_browser_state
 from app.features.sockstun import ensure_sockstun_installed, load_sockstun_config
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
@@ -1112,6 +1113,25 @@ class CycleRunner:
             self.logger.info("mytelegram_api_creation_success")
             self.logger.info("session_build_delay_start wait=30s")
             time.sleep(30)
+            self.logger.info("session_prep_clear_chats_start")
+            clear_chats_reason = None
+            try:
+                clear_chats_ok, clear_chats_reason = clear_all_telegram_chats(
+                    adb=backend.adb if backend else None,
+                    serial=serial,
+                    logger=self.logger.getChild("telegram.clear_chats"),
+                    phone_key=phone_key,
+                )
+            except Exception as exc:
+                clear_chats_ok = False
+                clear_chats_reason = f"exception:{exc}"
+            if clear_chats_ok:
+                self.logger.info("session_prep_clear_chats_success")
+            else:
+                self.logger.warning("session_prep_clear_chats_failed reason=%s", clear_chats_reason or "unknown")
+            post_clear_wait = 12
+            self.logger.info("session_prep_post_clear_wait=%ss", post_clear_wait)
+            time.sleep(post_clear_wait)
             self.logger.info("session_build_start")
             sess_logger = self.logger.getChild(f"session.{session_type}")
             session_ok, session_string, session_reason = build_session(
