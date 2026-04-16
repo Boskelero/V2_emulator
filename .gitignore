@@ -38,7 +38,7 @@ data/exports/*
 data/sessions/*
 data/accounts/
 data/runtime/
-
+sessions/
 # Local assets
 app/features/proxy/proxy-list.txt
 
