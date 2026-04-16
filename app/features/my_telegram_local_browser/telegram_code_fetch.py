@@ -45,6 +45,7 @@ def fetch_mytelegram_login_code(
     serial: str | None,
     backend=None,
     mytelegram_rate_limited: bool = False,
+    allow_alternate_candidates: bool = False,
     logger=None,
 ) -> tuple[Optional[str], Optional[str]]:
     candidates, reason = fetch_mytelegram_login_code_candidates(
@@ -52,6 +53,7 @@ def fetch_mytelegram_login_code(
         serial=serial,
         backend=backend,
         mytelegram_rate_limited=mytelegram_rate_limited,
+        allow_alternate_candidates=allow_alternate_candidates,
         logger=logger,
     )
     if not candidates:
@@ -65,6 +67,7 @@ def fetch_mytelegram_login_code_candidates(
     serial: str | None,
     backend=None,
     mytelegram_rate_limited: bool = False,
+    allow_alternate_candidates: bool = False,
     logger=None,
 ) -> tuple[list[str], Optional[str]]:
     if not adb:
@@ -105,7 +108,12 @@ def fetch_mytelegram_login_code_candidates(
         logger.info("mytelegram_code_value_tap x=%s y=%s", code_x, code_y)
     time.sleep(MYTELEGRAM_WAIT_AFTER_CODE_TAP_SECONDS)
 
-    ui_codes = _extract_codes_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    ui_codes = _extract_codes_from_current_chat_ui(
+        adb=adb,
+        serial=serial,
+        latest_visible_only=not allow_alternate_candidates,
+        logger=logger,
+    )
     if ui_codes:
         if logger:
             logger.info("mytelegram_code_fetch_success")
@@ -166,11 +174,11 @@ def _read_clipboard_text(*, adb, serial: str, logger=None) -> Optional[str]:
 
 
 def _extract_code_from_current_chat_ui(*, adb, serial: str, logger=None) -> Optional[str]:
-    ranked = _extract_codes_from_current_chat_ui(adb=adb, serial=serial, logger=logger)
+    ranked = _extract_codes_from_current_chat_ui(adb=adb, serial=serial, latest_visible_only=True, logger=logger)
     return ranked[0] if ranked else None
 
 
-def _extract_codes_from_current_chat_ui(*, adb, serial: str, logger=None) -> list[str]:
+def _extract_codes_from_current_chat_ui(*, adb, serial: str, latest_visible_only: bool = True, logger=None) -> list[str]:
     remote_path = f"/sdcard/mytelegram_code_flow_chat_{int(time.time())}.xml"
     try:
         adb.shell(f"uiautomator dump {remote_path}", device=serial)
@@ -209,7 +217,38 @@ def _extract_codes_from_current_chat_ui(*, adb, serial: str, logger=None) -> lis
         if len(ranked_candidates) > 1:
             logger.info("mytelegram_code_multiple_candidates_found values=%s", ranked_candidates)
         logger.info("mytelegram_code_direct_text_extracted=%s", ranked_candidates[0])
+    if latest_visible_only and len(ranked_candidates) > 1:
+        latest_visible = _pick_latest_visible_candidate(ranked_candidates, candidates)
+        if logger:
+            logger.info(
+                "mytelegram_code_fetch_latest_visible_only chosen=%s all=%s",
+                latest_visible,
+                ranked_candidates,
+            )
+        return [latest_visible] if latest_visible else [ranked_candidates[0]]
     return ranked_candidates
+
+
+def _pick_latest_visible_candidate(ranked_candidates: list[str], visible_text_nodes: list[str]) -> Optional[str]:
+    if not ranked_candidates:
+        return None
+    visible_low = [str(node or "").lower() for node in visible_text_nodes]
+    best_token = ranked_candidates[0]
+    best_position = -1
+    best_rank = len(ranked_candidates) + 1
+    for rank, token in enumerate(ranked_candidates):
+        token_low = (token or "").lower()
+        if not token_low:
+            continue
+        last_pos = -1
+        for idx, node_text in enumerate(visible_low):
+            if token_low in node_text:
+                last_pos = idx
+        if last_pos > best_position or (last_pos == best_position and rank < best_rank):
+            best_token = token
+            best_position = last_pos
+            best_rank = rank
+    return best_token
 
 
 def _extract_visible_text_candidates(xml: str) -> list[str]:

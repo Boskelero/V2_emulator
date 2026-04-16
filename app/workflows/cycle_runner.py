@@ -11,6 +11,7 @@ from app.features.telegram import (
     load_telegram_config,
 )
 from app.features.telegram.flow.controller import start_controller
+from app.features.telegram.flow.foreground import _ensure_telegram_foreground
 from app.features.browser.actions.state_store import load_browser_state, save_browser_state
 from app.features.sockstun import ensure_sockstun_installed, load_sockstun_config
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
@@ -990,6 +991,67 @@ class CycleRunner:
         self.logger.info("Sockstun ldconsole runapp: ok=%s msg=%s", ok, msg)
 
     # Outcome helpers ----------------------------------------------------
+    def _prepare_telegram_for_mytelegram_code_fetch(
+        self,
+        *,
+        backend,
+        runtime_name: Optional[str],
+        serial: Optional[str],
+    ) -> bool:
+        self.logger.info("telegram_premytelegram_cleanup_start")
+        if not backend or not getattr(backend, "adb", None) or not serial:
+            self.logger.warning("telegram_premytelegram_cleanup_foreground_failed reason=no_backend_or_serial")
+            self.logger.info("telegram_premytelegram_cleanup_done")
+            return False
+
+        adb = backend.adb
+        package = (load_telegram_config().package or "org.telegram.messenger").strip()
+        logger = self.logger.getChild("telegram")
+
+        foreground_ok = _ensure_telegram_foreground(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            backend=backend,
+            instance_name=runtime_name,
+            package=package,
+        )
+        if foreground_ok:
+            self.logger.info("telegram_premytelegram_foreground_ok")
+        else:
+            self.logger.warning("telegram_premytelegram_cleanup_foreground_failed reason=initial_foreground_not_confirmed")
+
+        time.sleep(2.5)
+
+        dismiss_taps = [
+            ("continue", "input tap 850 1430"),
+            ("allow_1", "input tap 820 1100"),
+            ("allow_2", "input tap 820 1100"),
+        ]
+        for name, command in dismiss_taps:
+            try:
+                adb.shell(command, device=serial, timeout=5)
+                self.logger.info("telegram_premytelegram_popup_dismiss_attempt name=%s", name)
+            except Exception as exc:
+                self.logger.debug("telegram_premytelegram_popup_dismiss_failed name=%s error=%s", name, exc)
+            time.sleep(0.5)
+
+        final_foreground_ok = _ensure_telegram_foreground(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            backend=backend,
+            instance_name=runtime_name,
+            package=package,
+        )
+        if final_foreground_ok:
+            self.logger.info("telegram_premytelegram_foreground_ok")
+        else:
+            self.logger.warning("telegram_premytelegram_cleanup_foreground_failed reason=final_foreground_not_confirmed")
+
+        self.logger.info("telegram_premytelegram_cleanup_done")
+        return final_foreground_ok
+
     def _handle_telegram_success(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> CycleResult:
         """
         After Telegram login, run proxied HTTP my.telegram flow,
@@ -998,6 +1060,11 @@ class CycleRunner:
         phone_key = self._current_phone_key()
         local_logger = self.logger.getChild("my_telegram.proxied_browser")
         self.logger.info("Switching to proxied HTTP my.telegram flow")
+        self._prepare_telegram_for_mytelegram_code_fetch(
+            backend=backend,
+            runtime_name=runtime_name,
+            serial=serial,
+        )
         local_ok, local_reason = run_proxied_mytelegram_full_flow(
             backend=backend,
             instance_name=runtime_name,

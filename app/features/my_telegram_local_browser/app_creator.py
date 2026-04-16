@@ -47,7 +47,7 @@ def submit_phone_number(page: Any, phone_number: str, *, logger=None) -> tuple[b
 def wait_for_confirmation_prompt(page: Any, *, timeout_seconds: int = 35, logger=None) -> tuple[bool, Optional[str]]:
     end = time.time() + timeout_seconds
     while time.time() < end:
-        text = (page.content() or "").lower()
+        text = _read_page_visible_text_lower(page)
         if _contains_mytelegram_rate_limit_text(text):
             if logger:
                 logger.warning("mytelegram_rate_limit_detected stage=confirmation_wait")
@@ -71,6 +71,24 @@ def _contains_mytelegram_rate_limit_text(text: str) -> bool:
         or "please try again later" in low
         or "too many tries" in low
     )
+
+
+def _read_page_visible_text_lower(page: Any) -> str:
+    parts: list[str] = []
+    try:
+        body_text = page.text_content("body") or ""
+        if body_text:
+            parts.append(body_text)
+    except Exception:
+        pass
+    try:
+        html_text = page.content() or ""
+        if html_text:
+            parts.append(_strip_tags(html_text))
+    except Exception:
+        pass
+    combined = " ".join(" ".join(parts).split())
+    return combined.lower()
 
 
 def submit_confirmation_code(page: Any, code: str, *, logger=None) -> tuple[bool, Optional[str]]:
@@ -708,8 +726,10 @@ def _inspect_post_submit_field_validation(
     has_submit_query = any(
         key in query for key in ("app_title", "app_shortname", "app_url", "app_platform", "app_desc")
     )
+    explicit_validation_found = False
     if logger and log_submit_context and has_submit_query:
         logger.info("mytelegram_post_submit_return_url url=%s", current_url)
+        logger.info("mytelegram_post_submit_detected proof=query_params")
 
     survival = _submitted_field_survival(page, submitted_fields=submitted_fields)
     if logger and log_submit_context and has_submit_query:
@@ -726,8 +746,26 @@ def _inspect_post_submit_field_validation(
     wrapper_error_fields: list[str] = []
     for field, selectors in _app_creation_field_selectors().items():
         context = _extract_field_context_near_selector(page, selectors)
+        label_context = _extract_field_context_by_label(page, field=field)
+        merged_snippets = list(context.get("snippets") or []) + list(label_context.get("snippets") or [])
+        merged_wrapper_has_error = bool(context.get("wrapper_has_error")) or bool(label_context.get("wrapper_has_error"))
+        merged_wrapper_class = " ".join(
+            part
+            for part in (str(context.get("wrapper_class") or ""), str(label_context.get("wrapper_class") or ""))
+            if part
+        ).strip()
+        merged_context = {
+            "wrapper_has_error": merged_wrapper_has_error,
+            "wrapper_class": merged_wrapper_class,
+            "snippets": merged_snippets,
+        }
+        block_text = str(label_context.get("block_text") or "")
+        if logger and has_submit_query and block_text:
+            logger.info("mytelegram_field_block_text field=%s text=%s", field, _sanitize_preview(block_text, limit=320))
         wrapper_has_error = bool(context.get("wrapper_has_error"))
-        wrapper_class = str(context.get("wrapper_class") or "")
+        if merged_wrapper_has_error:
+            wrapper_has_error = True
+        wrapper_class = merged_wrapper_class or str(context.get("wrapper_class") or "")
         if wrapper_has_error:
             wrapper_error_fields.append(field)
         if logger and log_submit_context and has_submit_query:
@@ -738,16 +776,31 @@ def _inspect_post_submit_field_validation(
                 _sanitize_preview(wrapper_class, limit=120),
             )
 
-        message = _pick_field_validation_message(field, context)
+        message = _pick_field_validation_message(field, merged_context)
         if message:
             field_messages[field] = message
+            explicit_validation_found = True
             if logger:
                 logger.info("mytelegram_field_validation field=%s text=%s", field, _sanitize_preview(message, limit=220))
 
     if logger and log_submit_context and has_submit_query and wrapper_error_fields:
         logger.info("mytelegram_field_wrapper_error_fields fields=%s", wrapper_error_fields)
 
+    if logger and has_submit_query:
+        first_visible = _first_visible_validation_signal(page)
+        if first_visible:
+            explicit_validation_found = True
+            logger.info("mytelegram_first_visible_validation text=%s", _sanitize_preview(first_visible, limit=260))
+
     reason = _derive_validation_reason_from_field_messages(field_messages)
+    if logger and has_submit_query and not explicit_validation_found:
+        diagnostics = _post_submit_form_diagnostics(page, current_url=current_url)
+        logger.info(
+            "mytelegram_post_submit_form_state hash_present_after_submit=%s create_button_enabled=%s selected_platform_value=%s",
+            diagnostics.get("hash_present_after_submit"),
+            diagnostics.get("create_button_enabled"),
+            _sanitize_preview(str(diagnostics.get("selected_platform_value") or ""), limit=120),
+        )
     if not reason and wrapper_error_fields:
         return "app_creation_validation_unknown"
     return reason
@@ -839,6 +892,186 @@ def _extract_field_context_near_selector(page: Any, selectors: list[str]) -> dic
         "wrapper_class": str(raw.get("wrapper_class") or "") if isinstance(raw, dict) else "",
         "wrapper_has_error": bool(raw.get("wrapper_has_error")) if isinstance(raw, dict) else False,
         "snippets": snippets,
+    }
+
+
+def _extract_field_context_by_label(page: Any, *, field: str) -> dict[str, Any]:
+    labels = _field_label_hints(field)
+    if not labels:
+        return {"wrapper_class": "", "wrapper_has_error": False, "snippets": [], "block_text": ""}
+    try:
+        raw = page.evaluate(
+            """
+            (labels) => {
+              const normalize = (v) => String(v || "").replace(/\\s+/g, " ").trim();
+              const fieldLabels = Array.isArray(labels) ? labels.map((v) => normalize(v).toLowerCase()).filter(Boolean) : [];
+              const errRe = /(error|invalid|danger|alert|has-error)/i;
+              const signalRe = /(error|invalid|danger|alert|help|note|has-error)/i;
+              const isVisible = (el) => !!el && !(el.offsetParent === null);
+              const snippets = [];
+              const add = (text, cls, source) => {
+                const t = normalize(text);
+                if (!t) return;
+                snippets.push({ text: t, cls: String(cls || ""), source: source });
+              };
+
+              let targetLabel = null;
+              const labelNodes = Array.from(document.querySelectorAll("label, .control-label, .form-label, th, dt, strong"));
+              for (const node of labelNodes) {
+                if (!isVisible(node)) continue;
+                const txt = normalize(node.innerText || node.textContent || "").toLowerCase();
+                if (!txt) continue;
+                if (fieldLabels.some((hint) => txt.includes(hint))) {
+                  targetLabel = node;
+                  break;
+                }
+              }
+              if (!targetLabel) return { wrapper_class: "", wrapper_has_error: false, snippets: [], block_text: "" };
+
+              const wrapper = targetLabel.closest(".form-group, .control-group, .row, .field, .form-row, .input-group, table, tr, td, li, div");
+              const wrapperClass = wrapper ? String(wrapper.className || "") : "";
+              const wrapperHasError = errRe.test(wrapperClass);
+              const blockText = normalize((wrapper || targetLabel).innerText || (wrapper || targetLabel).textContent || "");
+              add(blockText, wrapperClass, "label_wrapper_text");
+
+              const scope = wrapper || targetLabel.parentElement || targetLabel;
+              if (scope) {
+                const nodes = scope.querySelectorAll("[class]");
+                for (let i = 0; i < nodes.length && i < 60; i++) {
+                  const node = nodes[i];
+                  if (!isVisible(node)) continue;
+                  const cls = String(node.className || "");
+                  if (!signalRe.test(cls)) continue;
+                  add(node.innerText || node.textContent || "", cls, "label_wrapper_node");
+                }
+              }
+              return { wrapper_class: wrapperClass, wrapper_has_error: wrapperHasError, snippets: snippets, block_text: blockText };
+            }
+            """,
+            labels,
+        ) or {}
+    except Exception:
+        raw = {}
+    snippets = raw.get("snippets") if isinstance(raw, dict) else []
+    if not isinstance(snippets, list):
+        snippets = []
+    return {
+        "wrapper_class": str(raw.get("wrapper_class") or "") if isinstance(raw, dict) else "",
+        "wrapper_has_error": bool(raw.get("wrapper_has_error")) if isinstance(raw, dict) else False,
+        "snippets": snippets,
+        "block_text": str(raw.get("block_text") or "") if isinstance(raw, dict) else "",
+    }
+
+
+def _field_label_hints(field: str) -> list[str]:
+    mapping = {
+        "app_title": ["app title"],
+        "app_shortname": ["short name", "app shortname"],
+        "app_url": ["url", "app url"],
+        "app_platform": ["platform", "app platform"],
+        "app_desc": ["description", "app description"],
+    }
+    return mapping.get(field, [])
+
+
+def _first_visible_validation_signal(page: Any) -> Optional[str]:
+    try:
+        text = page.evaluate(
+            """
+            () => {
+              const normalize = (v) => String(v || "").replace(/\\s+/g, " ").trim();
+              const isVisible = (el) => !!el && !(el.offsetParent === null);
+              const helperOnly = (t) => {
+                const low = normalize(t).toLowerCase();
+                return low.includes("alphanumeric") && low.includes("5-32") && low.includes("characters");
+              };
+              const looksValidation = (t) => {
+                const low = normalize(t).toLowerCase();
+                if (!low || helperOnly(low)) return false;
+                if (/(required|invalid|already|taken|exists|must|please|enter|select|choose|error|not valid)/i.test(low)) return true;
+                if (/short name|app title|url|platform|description/i.test(low) && /(must|can only|allowed|format|length|between)/i.test(low)) return true;
+                return false;
+              };
+
+              const selectors = [
+                ".text-danger",
+                ".help-block",
+                ".alert",
+                ".alert-danger",
+                ".has-error",
+                "[class*='error']",
+                "[class*='invalid']",
+                "[class*='danger']"
+              ];
+              for (const sel of selectors) {
+                const nodes = Array.from(document.querySelectorAll(sel));
+                for (const node of nodes) {
+                  if (!isVisible(node)) continue;
+                  const txt = normalize(node.innerText || node.textContent || "");
+                  if (looksValidation(txt)) return txt;
+                }
+              }
+              return "";
+            }
+            """
+        )
+    except Exception:
+        return None
+    text = " ".join(str(text or "").split()).strip()
+    return text or None
+
+
+def _post_submit_form_diagnostics(page: Any, *, current_url: str) -> dict[str, Any]:
+    query = parse_qs(urlparse(current_url).query)
+    url_hash = (query.get("hash") or [""])[0]
+    try:
+        raw = page.evaluate(
+            """
+            () => {
+              const createSelectors = ["button[type='submit']", "input[type='submit']", "button", "input[value]"];
+              let createButton = null;
+              for (const selector of createSelectors) {
+                const nodes = Array.from(document.querySelectorAll(selector));
+                for (const node of nodes) {
+                  const txt = String((node.innerText || node.textContent || node.value || "")).toLowerCase();
+                  if (txt.includes("create application")) {
+                    createButton = node;
+                    break;
+                  }
+                }
+                if (createButton) {
+                  break;
+                }
+              }
+              const selectedPlatform =
+                document.querySelector("input[name='app_platform']:checked") ||
+                document.querySelector("input#app_platform_android:checked") ||
+                document.querySelector("input[value='android']:checked");
+              const platformValue = selectedPlatform
+                ? String(selectedPlatform.value || selectedPlatform.id || selectedPlatform.getAttribute("data-value") || "checked")
+                : "";
+              const hashInput = document.querySelector("input[name='hash'], input#hash");
+              const hashValue = hashInput ? String(hashInput.value || "").trim() : "";
+              const createEnabled = createButton
+                ? !(createButton.disabled || createButton.getAttribute("disabled") !== null || String(createButton.getAttribute("aria-disabled") || "").toLowerCase() === "true")
+                : null;
+              return {
+                hash_input_present: hashInput ? true : false,
+                hash_input_value: hashValue,
+                create_button_enabled: createEnabled,
+                selected_platform_value: platformValue,
+              };
+            }
+            """
+        ) or {}
+    except Exception:
+        raw = {}
+    hash_input_value = str(raw.get("hash_input_value") or "") if isinstance(raw, dict) else ""
+    hash_present_after_submit = bool(url_hash or hash_input_value)
+    return {
+        "hash_present_after_submit": hash_present_after_submit,
+        "create_button_enabled": raw.get("create_button_enabled") if isinstance(raw, dict) else None,
+        "selected_platform_value": str(raw.get("selected_platform_value") or "") if isinstance(raw, dict) else "",
     }
 
 

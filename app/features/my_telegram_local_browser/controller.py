@@ -140,8 +140,28 @@ def run_local_browser_login_flow(
             )
             return False, "mytelegram_rate_limited"
 
+        if not _is_fresh_confirmation_prompt(session.page):
+            if logger:
+                logger.warning("mytelegram_code_fetch_aborted_no_fresh_code")
+            _mark_local_browser_login_state(
+                phone_key=phone_key,
+                success=False,
+                reason="mytelegram_no_fresh_code",
+            )
+            return False, "mytelegram_no_fresh_code"
+
         if logger:
             logger.info("mytelegram_code_phase_started")
+        pre_fetch_reason = _pre_code_fetch_reason(session.page, stage="pre_code_fetch", logger=logger)
+        if pre_fetch_reason:
+            if pre_fetch_reason == "mytelegram_rate_limited" and logger:
+                logger.info("mytelegram_code_fetch_skipped reason=mytelegram_rate_limited")
+            _mark_local_browser_login_state(
+                phone_key=phone_key,
+                success=False,
+                reason=pre_fetch_reason,
+            )
+            return False, pre_fetch_reason
         code_candidates, code_reason = _resolve_confirmation_code_candidates(
             backend=backend,
             instance_name=instance_name,
@@ -149,6 +169,7 @@ def run_local_browser_login_flow(
             serial=serial,
             phone_key=phone_key,
             mytelegram_rate_limited=_is_mytelegram_rate_limited(session.page),
+            allow_alternate_retry=False,
             logger=logger,
         )
         if not code_candidates:
@@ -156,14 +177,21 @@ def run_local_browser_login_flow(
             _mark_local_browser_login_state(phone_key=phone_key, success=False, reason=fail_reason)
             return False, fail_reason
         code = code_candidates[0]
+        auth_snapshot_before_submit = _auth_page_snapshot(session.page)
 
         if logger:
             logger.info("mytelegram_extracted_code=%s", code)
 
         code_ok, code_reason = submit_confirmation_code(session.page, code, logger=logger)
         if not code_ok:
-            _mark_local_browser_login_state(phone_key=phone_key, success=False, reason=code_reason or "code_submit_failed")
-            return False, code_reason or "code_submit_failed"
+            post_code_reason = _post_code_submit_abort_reason(
+                session.page,
+                baseline_snapshot=auth_snapshot_before_submit,
+                logger=logger,
+            )
+            fail_reason = post_code_reason or code_reason or "code_submit_failed"
+            _mark_local_browser_login_state(phone_key=phone_key, success=False, reason=fail_reason)
+            return False, fail_reason
 
         settle_wait = random.uniform(4.0, 6.0)
         if logger:
@@ -172,6 +200,20 @@ def run_local_browser_login_flow(
         _log_post_login_signals(session.page, logger=logger)
 
         if not _is_logged_in_landing(session.page):
+            post_code_reason = _post_code_submit_abort_reason(
+                session.page,
+                baseline_snapshot=auth_snapshot_before_submit,
+                logger=logger,
+            )
+            if post_code_reason:
+                if post_code_reason == "mytelegram_no_fresh_code" and logger:
+                    logger.info("mytelegram_alternate_code_retry_skipped reason=possible_stale_codes")
+                _mark_local_browser_login_state(
+                    phone_key=phone_key,
+                    success=False,
+                    reason=post_code_reason,
+                )
+                return False, post_code_reason
             if len(code_candidates) > 1:
                 alternate = code_candidates[1]
                 if logger:
@@ -552,9 +594,6 @@ def run_proxied_mytelegram_full_flow(
                         fail_reason = confirm_reason or "confirmation_page_not_detected"
                         _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
                         return False, fail_reason
-                    if logger:
-                        logger.info("mytelegram_proxied_confirmation_prompt_detected")
-
                     if _is_mytelegram_rate_limited(session.page):
                         if logger:
                             logger.warning("mytelegram_rate_limit_detected stage=confirmation_wait")
@@ -567,6 +606,31 @@ def run_proxied_mytelegram_full_flow(
                         )
                         return False, "mytelegram_rate_limited"
 
+                    if not _is_fresh_confirmation_prompt(session.page):
+                        if logger:
+                            logger.warning("mytelegram_code_fetch_aborted_no_fresh_code")
+                        _mark_proxied_browser_state(
+                            phone_key=phone_key,
+                            success=False,
+                            reason="mytelegram_no_fresh_code",
+                            headless=headless,
+                        )
+                        return False, "mytelegram_no_fresh_code"
+
+                    pre_fetch_reason = _pre_code_fetch_reason(session.page, stage="pre_code_fetch", logger=logger)
+                    if pre_fetch_reason:
+                        if pre_fetch_reason == "mytelegram_rate_limited" and logger:
+                            logger.info("mytelegram_code_fetch_skipped reason=mytelegram_rate_limited")
+                        _mark_proxied_browser_state(
+                            phone_key=phone_key,
+                            success=False,
+                            reason=pre_fetch_reason,
+                            headless=headless,
+                        )
+                        return False, pre_fetch_reason
+                    if logger:
+                        logger.info("mytelegram_proxied_confirmation_prompt_detected")
+
                     code_candidates, code_reason = _resolve_confirmation_code_candidates(
                         backend=backend,
                         instance_name=instance_name,
@@ -574,6 +638,7 @@ def run_proxied_mytelegram_full_flow(
                         serial=serial,
                         phone_key=phone_key,
                         mytelegram_rate_limited=_is_mytelegram_rate_limited(session.page),
+                        allow_alternate_retry=False,
                         logger=logger,
                     )
                     if not code_candidates:
@@ -581,12 +646,18 @@ def run_proxied_mytelegram_full_flow(
                         _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
                         return False, fail_reason
                     code = code_candidates[0]
+                    auth_snapshot_before_submit = _auth_page_snapshot(session.page)
                     if logger:
                         logger.info("mytelegram_proxied_code_fetched")
 
                     code_ok, submit_reason = submit_confirmation_code(session.page, code, logger=logger)
                     if not code_ok:
-                        fail_reason = submit_reason or "code_submit_failed"
+                        post_code_reason = _post_code_submit_abort_reason(
+                            session.page,
+                            baseline_snapshot=auth_snapshot_before_submit,
+                            logger=logger,
+                        )
+                        fail_reason = post_code_reason or submit_reason or "code_submit_failed"
                         _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
                         return False, fail_reason
                     if logger:
@@ -599,6 +670,21 @@ def run_proxied_mytelegram_full_flow(
                     _log_post_login_signals(session.page, logger=logger)
 
                     if not _is_logged_in_landing(session.page):
+                        post_code_reason = _post_code_submit_abort_reason(
+                            session.page,
+                            baseline_snapshot=auth_snapshot_before_submit,
+                            logger=logger,
+                        )
+                        if post_code_reason:
+                            if post_code_reason == "mytelegram_no_fresh_code" and logger:
+                                logger.info("mytelegram_alternate_code_retry_skipped reason=possible_stale_codes")
+                            _mark_proxied_browser_state(
+                                phone_key=phone_key,
+                                success=False,
+                                reason=post_code_reason,
+                                headless=headless,
+                            )
+                            return False, post_code_reason
                         if len(code_candidates) > 1:
                             alternate = code_candidates[1]
                             if logger:
@@ -966,6 +1052,7 @@ def _resolve_confirmation_code_candidates(
     serial: str | None = None,
     phone_key: str,
     mytelegram_rate_limited: bool = False,
+    allow_alternate_retry: bool = False,
     logger=None,
 ) -> tuple[list[str], Optional[str]]:
     if logger:
@@ -977,6 +1064,7 @@ def _resolve_confirmation_code_candidates(
         serial=serial,
         backend=backend,
         mytelegram_rate_limited=mytelegram_rate_limited,
+        allow_alternate_candidates=allow_alternate_retry,
         logger=logger,
     )
     if not codes:
@@ -1036,17 +1124,120 @@ def _tap_back_to_dashboard_after_code_save(*, adb, serial: str | None, logger=No
         logger.info("mytelegram_code_back_to_dashboard_tap x=%s y=%s", x, y)
 
 
-def _is_mytelegram_rate_limited(page) -> bool:
+def _page_content_lower(page) -> str:
+    parts: list[str] = []
     try:
-        text = (page.content() or "").lower()
+        body_text = page.text_content("body") or ""
+        if body_text:
+            parts.append(body_text)
     except Exception:
+        pass
+    try:
+        html = page.content() or ""
+        if html:
+            parts.append(html)
+    except Exception:
+        pass
+    compact = " ".join(" ".join(parts).split())
+    return compact.lower()
+
+
+def _page_text_fingerprint(page, *, limit: int = 900) -> str:
+    text = ""
+    try:
+        text = page.text_content("body") or ""
+    except Exception:
+        text = _page_content_lower(page)
+    compact = " ".join(str(text or "").lower().split())
+    if len(compact) <= limit:
+        return compact
+    return compact[:limit]
+
+
+def _auth_page_snapshot(page) -> tuple[str, str]:
+    try:
+        url = str(getattr(page, "url", "") or "").strip().lower()
+    except Exception:
+        url = ""
+    return url, _page_text_fingerprint(page)
+
+
+def _is_fresh_confirmation_prompt(page) -> bool:
+    text_low = _page_content_lower(page)
+    if not text_low:
         return False
+    if _contains_mytelegram_rate_limit_text(text_low):
+        return False
+    markers = (
+        "confirmation code",
+        "sent via telegram",
+        "we've sent the confirmation code",
+        "my_password",
+        "name=\"password\"",
+    )
+    return any(marker in text_low for marker in markers)
+
+
+def _pre_code_fetch_reason(page, *, stage: str, logger=None) -> Optional[str]:
+    text_low = _page_content_lower(page)
+    current_url = str(getattr(page, "url", "") or "").lower()
+    if ("/auth" in current_url) and _contains_mytelegram_rate_limit_text(text_low):
+        if logger:
+            logger.warning("mytelegram_rate_limit_detected stage=%s", stage)
+            logger.info("mytelegram_retry_after=300s (recommended)")
+        return "mytelegram_rate_limited"
+    if _contains_mytelegram_rate_limit_text(text_low):
+        if logger:
+            logger.warning("mytelegram_rate_limit_detected stage=%s", stage)
+            logger.info("mytelegram_retry_after=300s (recommended)")
+        return "mytelegram_rate_limited"
+    if not _is_fresh_confirmation_prompt(page):
+        if logger:
+            logger.warning("mytelegram_code_fetch_aborted_no_fresh_code")
+        return "mytelegram_no_fresh_code"
+    return None
+
+
+def _post_code_submit_abort_reason(page, *, baseline_snapshot: tuple[str, str], logger=None) -> Optional[str]:
+    text_low = _page_content_lower(page)
+    if _contains_mytelegram_rate_limit_text(text_low):
+        if logger:
+            logger.warning("mytelegram_rate_limit_detected stage=post_code_submit")
+            logger.info("mytelegram_retry_after=300s (recommended)")
+        return "mytelegram_rate_limited"
+    current_url, current_fingerprint = _auth_page_snapshot(page)
+    baseline_url, baseline_fingerprint = baseline_snapshot
+    auth_like = ("my.telegram.org/auth" in current_url) or _is_fresh_confirmation_prompt(page)
+    same_auth_surface = (
+        (("my.telegram.org/auth" in current_url) and ("my.telegram.org/auth" in baseline_url))
+        or (current_url == baseline_url)
+    )
+    unchanged = (
+        auth_like
+        and same_auth_surface
+        and current_fingerprint
+        and baseline_fingerprint
+        and current_fingerprint == baseline_fingerprint
+    )
+    if unchanged:
+        if logger:
+            logger.warning("mytelegram_code_fetch_aborted_no_fresh_code")
+        return "mytelegram_no_fresh_code"
+    return None
+
+
+def _contains_mytelegram_rate_limit_text(text: str) -> bool:
+    low = (text or "").lower()
     markers = (
         "sorry, too many tries",
         "please try again later",
         "too many tries",
     )
-    return any(marker in text for marker in markers)
+    return any(marker in low for marker in markers)
+
+
+def _is_mytelegram_rate_limited(page) -> bool:
+    return _contains_mytelegram_rate_limit_text(_page_content_lower(page))
 
 
 def _log_post_login_signals(page, *, logger=None) -> None:
