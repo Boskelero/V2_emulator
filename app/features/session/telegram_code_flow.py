@@ -156,6 +156,100 @@ def fetch_confirmation_code_from_telegram_clipboard(
     )
 
 
+def fetch_telegram_login_code_for_telethon(
+    *,
+    adb,
+    serial: str | None,
+    backend=None,
+    logger=None,
+) -> tuple[Optional[str], Optional[str]]:
+    if logger:
+        logger.info("telethon_code_fetch_ui_text_try")
+    code, reason = fetch_telegram_login_code(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        prefer_fixed_path=True,
+        logger=logger,
+    )
+    if code:
+        if logger:
+            logger.info("telethon_code_extract_success source=ui_text")
+        return code, None
+
+    if not serial:
+        return None, reason or "no_serial"
+
+    if logger:
+        logger.info("telethon_code_fetch_long_press_fallback")
+
+    package = load_telegram_config().package
+    ok_fg = _ensure_telegram_foreground(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        backend=backend,
+        instance_name=None,
+        package=package,
+    )
+    if not ok_fg:
+        return None, reason or "telegram_not_foreground"
+
+    opened, open_reason = _open_telegram_service_chat_fixed_tap(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        logger=logger,
+    )
+    if not opened:
+        return None, open_reason or reason or "telegram_service_chat_not_found"
+
+    time.sleep(FIXED_CHAT_OPEN_WAIT_SECONDS)
+    if not _ensure_inside_telegram_chat_or_recover(
+        adb=adb,
+        serial=serial,
+        backend=backend,
+        use_fixed_tap=True,
+        logger=logger,
+    ):
+        return None, "session_not_in_telegram_chat"
+
+    x, y = FIXED_MESSAGE_LONG_PRESS_XY
+    if logger:
+        logger.info("telethon_code_long_press_message x=%s y=%s duration_ms=%s", x, y, LONG_PRESS_DURATION_MS)
+    long_press_ok, long_press_reason = _long_press_code_message_fixed(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+    )
+    if not long_press_ok:
+        long_press_ok, long_press_reason = _long_press_code_message(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+        )
+        if not long_press_ok:
+            return None, long_press_reason or reason or "telegram_code_message_not_found"
+
+    time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
+    _tap_copy_button(adb=adb, serial=serial, logger=logger, coords=FIXED_COPY_TAP_XY, fixed=True)
+    code, copy_reason = _extract_code_from_clipboard_with_retries(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        max_attempts=3,
+        min_wait=0.8,
+        max_wait=1.2,
+        log_attempts=True,
+    )
+    if code:
+        if logger:
+            logger.info("telethon_code_copy_success")
+            logger.info("telethon_code_extract_success source=long_press_clipboard")
+        return code, None
+    return None, copy_reason or reason or "session_code_not_found"
+
+
 def _try_extract_code_via_selector_path(*, adb, serial: str, logger=None, attempt: int) -> tuple[Optional[str], Optional[str]]:
     if logger:
         logger.info("session_code_flow_open_chat attempt=%s", attempt)

@@ -34,6 +34,17 @@ def _is_installed(backend, serial: Optional[str], pkg: Optional[str], pkg_filter
         return False
 
 
+def _classify_install_popup_reason(*parts: Optional[str]) -> Optional[str]:
+    text = " ".join((p or "").lower() for p in parts if p)
+    if not text:
+        return None
+    if "the file is occupied by other programs" in text or "file is occupied by other programs" in text:
+        return "install_popup_file_occupied"
+    if "installation failed" in text:
+        return "ldplayer_install_popup_failed"
+    return None
+
+
 def ensure_sockstun_installed(
     *,
     backend,
@@ -41,7 +52,8 @@ def ensure_sockstun_installed(
     config: SockstunConfig | None = None,
     logger=None,
     serial: Optional[str] = None,
-) -> bool:
+    return_reason: bool = False,
+) -> bool | tuple[bool, Optional[str]]:
     """
     Ensure Sockstun APK is installed on the target device.
     - Checks via ADB (pm path / pm list packages).
@@ -49,10 +61,18 @@ def ensure_sockstun_installed(
     - Falls back to ldconsole installapp if ADB path is unavailable.
     """
     config = config or load_sockstun_config()
+    failure_reason: Optional[str] = None
+
+    def _done(ok: bool) -> bool | tuple[bool, Optional[str]]:
+        if return_reason:
+            return ok, (None if ok else (failure_reason or "sockstun_install_failed"))
+        return ok
+
     apk_path = config.apk_path
     if not apk_path.exists():
         print(f"ERROR: Sockstun APK missing at {apk_path}")
-        return False
+        failure_reason = "sockstun_apk_missing"
+        return _done(False)
     pkg = config.package
     pkg_filter = config.package_filter
 
@@ -66,7 +86,7 @@ def ensure_sockstun_installed(
 
     if _is_installed(backend, serial, pkg, pkg_filter):
         print("Sockstun already installed.")
-        return True
+        return _done(True)
 
     if serial:
         print(f"Installing Sockstun via adb from {apk_path} (timeout 45s)...")
@@ -82,6 +102,11 @@ def ensure_sockstun_installed(
             print(f"ERROR: Sockstun install via adb failed: {msg}")
             if logger:
                 logger.error("Sockstun adb install timed out: %s", msg)
+            popup_reason = _classify_install_popup_reason(msg)
+            if popup_reason:
+                failure_reason = popup_reason
+                if logger:
+                    logger.warning("install_popup_detected app=sockstun reason=%s", popup_reason)
             result = None
 
         if result:
@@ -90,11 +115,16 @@ def ensure_sockstun_installed(
                 print(f"ERROR: Sockstun install via adb failed: {msg}")
                 if logger:
                     logger.error("Sockstun adb install failed: %s", msg)
+                popup_reason = _classify_install_popup_reason(msg)
+                if popup_reason:
+                    failure_reason = popup_reason
+                    if logger:
+                        logger.warning("install_popup_detected app=sockstun reason=%s", popup_reason)
             else:
                 print(f"Sockstun adb install reported success: {msg}")
                 if _is_installed(backend, serial, pkg, pkg_filter):
                     print("Sockstun installed.")
-                    return True
+                    return _done(True)
                 if logger:
                     logger.warning("Sockstun adb install returned 0 but verification failed.")
 
@@ -102,11 +132,16 @@ def ensure_sockstun_installed(
     ok, msg = backend.install_app_via_console(instance_name, apk_path)
     if not ok:
         print(f"ERROR: Sockstun install via ldconsole failed: {msg}")
-        return False
+        popup_reason = _classify_install_popup_reason(msg)
+        if popup_reason:
+            failure_reason = popup_reason
+            if logger:
+                logger.warning("install_popup_detected app=sockstun reason=%s", popup_reason)
+        return _done(False)
 
     if serial and _is_installed(backend, serial, pkg, pkg_filter):
         print("Sockstun installed.")
-        return True
+        return _done(True)
 
     if pkg:
         ok_run, run_msg = backend.run_app_via_console(instance_name, pkg)
@@ -114,11 +149,11 @@ def ensure_sockstun_installed(
             logger.info("Sockstun runapp verification: %s (%s)", ok_run, run_msg)
         if ok_run:
             print("Sockstun installed.")
-            return True
+            return _done(True)
 
     print("Sockstun install command issued (ldconsole).")
     print("Sockstun installed.")
-    return True
+    return _done(True)
 
 
 def is_sockstun_installed(*, backend, serial: Optional[str] = None, config: SockstunConfig | None = None, logger=None) -> bool:

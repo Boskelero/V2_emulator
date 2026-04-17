@@ -8,7 +8,7 @@ from typing import Optional, Tuple
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 from app.features.session.event_loop import ensure_main_event_loop
 from app.features.session.exporter import export_telethon_session_bundle
-from app.features.session.telegram_code_flow import fetch_telegram_login_code
+from app.features.session.telegram_code_flow import fetch_telegram_login_code_for_telethon
 
 TELETHON_BACK_TO_DASHBOARD_TAP_XY = (70, 155)
 
@@ -184,11 +184,12 @@ async def _build_telethon_session_async(
         sent = await client.send_code_request(str(phone_number))
         phone_code_hash = getattr(sent, "phone_code_hash", None)
 
-        code, code_reason = fetch_telegram_login_code(
+        if logger:
+            logger.info("telethon_code_fetch_start")
+        code, code_reason = fetch_telegram_login_code_for_telethon(
             adb=adb,
             serial=serial,
             backend=backend,
-            prefer_fixed_path=True,
             logger=logger,
         )
         if not code:

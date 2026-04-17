@@ -14,6 +14,17 @@ from app.features.telegram.config import TelegramConfig, load_telegram_config
 from app.features.sockstun.verify_ip import verify_ip as device_verify_ip
 
 
+def _classify_install_popup_reason(*parts: Optional[str]) -> Optional[str]:
+    text = " ".join((p or "").lower() for p in parts if p)
+    if not text:
+        return None
+    if "the file is occupied by other programs" in text or "file is occupied by other programs" in text:
+        return "install_popup_file_occupied"
+    if "installation failed" in text:
+        return "ldplayer_install_popup_failed"
+    return None
+
+
 
 def check_proxy_ip_allowed(
     config: TelegramConfig,
@@ -184,15 +195,24 @@ def ensure_telegram_installed(
     serial: Optional[str] = None,
     launch_after: bool = False,
     force_reinstall: bool = False,
-) -> bool:
+    return_reason: bool = False,
+) -> bool | tuple[bool, Optional[str]]:
     """Ensure Telegram APK is installed on the device."""
     cfg = config or load_telegram_config()
+    failure_reason: Optional[str] = None
+
+    def _done(ok: bool) -> bool | tuple[bool, Optional[str]]:
+        if return_reason:
+            return ok, (None if ok else (failure_reason or "telegram_install_failed"))
+        return ok
+
     apk_path = cfg.apk_path
     if not apk_path.exists():
         print(f"ERROR: Telegram APK missing at {apk_path}")
         if logger:
             logger.error("Telegram APK missing at %s", apk_path)
-        return False
+        failure_reason = "telegram_apk_missing"
+        return _done(False)
 
     serial = serial or _pick_serial(backend)
     installed_now = _is_installed(backend, serial, cfg.package)
@@ -211,14 +231,16 @@ def ensure_telegram_installed(
                 print(f"ERROR: Telegram uninstall failed: {msg}")
                 if logger:
                     logger.error("Telegram uninstall failed: %s", msg)
-                return False
+                failure_reason = "telegram_uninstall_failed"
+                return _done(False)
             time.sleep(1)
             print("Telegram uninstalled.")
         else:
             print("ERROR: Cannot uninstall Telegram without an ADB device.")
             if logger:
                 logger.error("Cannot uninstall Telegram: no ADB serial available.")
-            return False
+            failure_reason = "no_adb_serial"
+            return _done(False)
         installed_now = False
 
     if installed_now:
@@ -233,7 +255,7 @@ def ensure_telegram_installed(
                 logger=logger,
                 package_override=detected_pkg,
             )
-        return True
+        return _done(True)
 
     if serial:
         print(f"Installing Telegram via adb from {apk_path} ...")
@@ -249,6 +271,11 @@ def ensure_telegram_installed(
         except subprocess.TimeoutExpired as exc:
             combined = f"adb install timed out after {exc.timeout}s"
             adb_success = False
+            popup_reason = _classify_install_popup_reason(combined)
+            if popup_reason:
+                failure_reason = popup_reason
+                if logger:
+                    logger.warning("install_popup_detected app=telegram reason=%s", popup_reason)
         if adb_success:
             print("Waiting for Telegram package to appear (adb)...")
             pkg_found = _wait_for_package(backend, serial, cfg.package, attempts=15, delay=0.8, logger=logger)
@@ -265,7 +292,7 @@ def ensure_telegram_installed(
                         logger=logger,
                         package_override=detected_pkg,
                     )
-                return True
+                return _done(True)
             else:
                 print("WARNING: adb reported success but package not visible after waits; will try ldconsole.")
                 if logger:
@@ -275,6 +302,11 @@ def ensure_telegram_installed(
             print(f"WARNING: Telegram install via adb failed: {msg} (will try ldconsole next)")
             if logger:
                 logger.error("Telegram adb install failed: %s", msg)
+            popup_reason = _classify_install_popup_reason(msg)
+            if popup_reason:
+                failure_reason = popup_reason
+                if logger:
+                    logger.warning("install_popup_detected app=telegram reason=%s", popup_reason)
 
     detected_pkg = _detect_telegram_package(backend, serial, logger=logger) or detected_pkg
     if _package_present(backend, serial, detected_pkg):
@@ -289,7 +321,7 @@ def ensure_telegram_installed(
                 logger=logger,
                 package_override=detected_pkg,
             )
-        return True
+        return _done(True)
 
     print("Installing Telegram via ldconsole (temp copy)...")
     # copy apk to a temp location to avoid file-lock issues
@@ -309,7 +341,12 @@ def ensure_telegram_installed(
         print(f"ERROR: Telegram install via ldconsole failed: {msg}")
         if logger:
             logger.error("Telegram ldconsole install failed: %s", msg)
-        return False
+        popup_reason = _classify_install_popup_reason(msg)
+        if popup_reason:
+            failure_reason = popup_reason
+            if logger:
+                logger.warning("install_popup_detected app=telegram reason=%s", popup_reason)
+        return _done(False)
 
     # Verify after ldconsole install (allow some boot time)
     if serial:
@@ -328,18 +365,18 @@ def ensure_telegram_installed(
                     logger=logger,
                     package_override=detected_pkg,
                 )
-            return True
+            return _done(True)
 
     ok_run, run_msg = backend.run_app_via_console(instance_name, cfg.package)
     if ok_run:
         print("Telegram installed via ldconsole (runapp verify).")
         if launch_after:
             launch_telegram(backend=backend, instance_name=instance_name, config=cfg, serial=serial, logger=logger)
-        return True
+        return _done(True)
     if logger:
         logger.warning("Telegram installapp succeeded but verification failed: %s", run_msg)
     print("Telegram install command issued (ldconsole).")
-    return True
+    return _done(True)
 
 
 def launch_telegram(

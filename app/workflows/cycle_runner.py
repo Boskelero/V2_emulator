@@ -48,6 +48,12 @@ HARD_STOP_REASONS = {
     "no_balance",
 }
 
+INSTALL_POPUP_RUNTIME_POISON_REASONS = {
+    "install_popup_file_occupied",
+    "ldplayer_install_popup_failed",
+    "apk_file_locked",
+}
+
 
 class CycleRunner:
     """Coordinates the full Telegram onboarding workflow with retries and one hard reset."""
@@ -154,6 +160,18 @@ class CycleRunner:
                 last_proxy_line = proxy_line
             if not proxy_ok:
                 stop_reason = proxy_reason or "proxy_failed"
+                if stop_reason in INSTALL_POPUP_RUNTIME_POISON_REASONS:
+                    failures += 1
+                    self.logger.warning(
+                        "install_popup_runtime_retire reason=%s runtime=%s app=sockstun",
+                        stop_reason,
+                        current_runtime,
+                    )
+                    self._retire_runtime(backend, current_runtime)
+                    runtime_name = None
+                    serial = None
+                    self.logger.info("install_popup_retry_fresh_clone")
+                    continue
                 # Treat ip_verify_failed and proxy_consumed as recoverable; no_proxies is terminal.
                 if stop_reason == "no_proxies":
                     self.logger.warning("proxy_stage_terminal_no_proxies")
@@ -248,6 +266,18 @@ class CycleRunner:
                 self.logger.warning("telegram returned empty reason; normalizing to unknown_telegram_failure")
                 tg_reason = "unknown_telegram_failure"
 
+            if tg_reason in INSTALL_POPUP_RUNTIME_POISON_REASONS:
+                self.logger.warning(
+                    "install_popup_runtime_retire reason=%s runtime=%s app=telegram",
+                    tg_reason,
+                    current_runtime,
+                )
+                self._retire_runtime(backend, current_runtime)
+                runtime_name = None
+                serial = None
+                self.logger.info("install_popup_retry_fresh_clone")
+                continue
+
             # HARD STOP REASONS (DO NOT RETRY)
             if tg_reason in HARD_STOP_REASONS:
                 self.logger.warning("Hard stop triggered: %s", tg_reason)
@@ -339,14 +369,18 @@ class CycleRunner:
             return False, "no_adb_serial", None
 
         # Install/open sockstun and set proxy
-        ok = ensure_sockstun_installed(
+        ok, install_reason = ensure_sockstun_installed(
             backend=backend,
             instance_name=instance_name,
             config=sockstun_cfg,
             serial=serial,
             logger=self.logger.getChild("sockstun"),
+            return_reason=True,
         )
         if not ok:
+            if install_reason in INSTALL_POPUP_RUNTIME_POISON_REASONS:
+                self.logger.warning("install_popup_detected app=sockstun reason=%s", install_reason)
+                return False, install_reason, None
             return False, "sockstun_install_failed", None
 
         self._launch_sockstun(instance_name, backend, sockstun_cfg, serial)
@@ -791,7 +825,7 @@ class CycleRunner:
             return False, "no_adb_serial"
 
         tg_logger = self.logger.getChild("telegram")
-        ok_install = ensure_telegram_installed(
+        ok_install, install_reason = ensure_telegram_installed(
             backend=backend,
             instance_name=instance_name,
             config=tg_cfg,
@@ -799,8 +833,12 @@ class CycleRunner:
             logger=tg_logger,
             launch_after=True,
             force_reinstall=True,
+            return_reason=True,
         )
         if not ok_install:
+            if install_reason in INSTALL_POPUP_RUNTIME_POISON_REASONS:
+                tg_logger.warning("install_popup_detected app=telegram reason=%s", install_reason)
+                return False, install_reason
             return False, "telegram_install_failed"
 
         success, err = start_controller(adb=backend.adb, serial=serial, logger=tg_logger)
@@ -1223,6 +1261,44 @@ class CycleRunner:
                 )
 
         if local_ok and configured and session_ok and session_string:
+            self.logger.info("final_success_clear_chats_start")
+            final_clear_reason = None
+            try:
+                final_clear_ok, final_clear_reason = clear_all_telegram_chats(
+                    adb=backend.adb if backend else None,
+                    serial=serial,
+                    logger=self.logger.getChild("telegram.clear_chats"),
+                    phone_key=phone_key,
+                )
+            except Exception as exc:
+                final_clear_ok = False
+                final_clear_reason = f"exception:{exc}"
+            if final_clear_ok:
+                self.logger.info("final_success_clear_chats_success")
+            else:
+                self.logger.warning("final_success_clear_chats_failed reason=%s", final_clear_reason or "unknown")
+
+            from app.features.fivesim.storage import ACCOUNTS_ACTIVE_DIR, ACCOUNTS_SUCCESS_DIR, move_account_to_success
+
+            self.logger.info("final_success_account_move_start phone_key=%s", phone_key)
+            src_account_path = ACCOUNTS_ACTIVE_DIR / f"{phone_key}.json"
+            dst_account_path = ACCOUNTS_SUCCESS_DIR / f"{phone_key}.json"
+            try:
+                move_account_to_success(phone_key)
+                if dst_account_path.exists() and not src_account_path.exists():
+                    self.logger.info(
+                        "final_success_account_move_success from=%s to=%s",
+                        src_account_path,
+                        dst_account_path,
+                    )
+                else:
+                    self.logger.warning(
+                        "final_success_account_move_failed reason=%s",
+                        f"post_check_failed src_exists={src_account_path.exists()} dst_exists={dst_account_path.exists()}",
+                    )
+            except Exception as exc:
+                self.logger.warning("final_success_account_move_failed reason=%s", f"exception:{exc}")
+
             return CycleResult(
                 status="success",
                 reason=f"{session_type}_session_complete",
