@@ -3,8 +3,18 @@ from __future__ import annotations
 import random
 import re
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from typing import Any, Optional
+
+APP_CREATION_RETRYABLE_REASONS = {
+    "duplicate_short_name",
+    "invalid_short_name",
+    "app_creation_submit_no_navigation",
+    "app_creation_submit_same_form_no_validation",
+}
+APP_CREATION_DEBUG_DIR = Path("data/debug/mytelegram")
 
 
 def submit_phone_number(page: Any, phone_number: str, *, logger=None) -> tuple[bool, Optional[str]]:
@@ -154,7 +164,13 @@ def ensure_apps_page(
     return False, "apps_page_open_failed"
 
 
-def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: int = 1) -> tuple[bool, Optional[dict], Optional[str]]:
+def create_or_extract_app_credentials(
+    page: Any,
+    *,
+    logger=None,
+    max_attempts: int = 3,
+    phone_key: str | None = None,
+) -> tuple[bool, Optional[dict], Optional[str]]:
     initial_state = _snapshot_apps_page(page)
     _log_apps_page_state(initial_state, logger=logger, prefix="mytelegram_apps_initial_state")
 
@@ -169,8 +185,12 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             "short_name": existing_short or "",
         }, None
 
-    for attempt in range(1, max_attempts + 1):
-        app_title, short_name = _generate_app_names()
+    attempt_limit = max(1, int(max_attempts or 1))
+    used_short_names: set[str] = set()
+    last_reason: Optional[str] = None
+
+    for attempt in range(1, attempt_limit + 1):
+        app_title, short_name = _generate_unique_app_names(used_short_names)
         app_url = f"https://example.com/{short_name}"
         app_description = "Android client integration"
         if logger:
@@ -182,7 +202,7 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             app_title,
             logger=logger,
         ):
-            return False, None, "app_title_field_missing"
+            return _app_creation_failure(page, reason="app_title_field_missing", logger=logger, phone_key=phone_key)
 
         if not _fill_first_visible(
             page,
@@ -190,7 +210,7 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             short_name,
             logger=logger,
         ):
-            return False, None, "app_short_name_field_missing"
+            return _app_creation_failure(page, reason="app_short_name_field_missing", logger=logger, phone_key=phone_key)
 
         if not _fill_first_visible(
             page,
@@ -203,7 +223,7 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             app_url,
             logger=logger,
         ):
-            return False, None, "app_url_field_missing"
+            return _app_creation_failure(page, reason="app_url_field_missing", logger=logger, phone_key=phone_key)
 
         if not _fill_first_visible(
             page,
@@ -216,20 +236,16 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             app_description,
             logger=logger,
         ):
-            return False, None, "app_description_field_missing"
+            return _app_creation_failure(page, reason="app_description_field_missing", logger=logger, phone_key=phone_key)
 
         if not _field_matches_any_selector(page, ["input[name='app_title']", "input#app_title"], app_title):
             if logger:
                 logger.warning("mytelegram_app_field_verification_failed field=app_title attempt=%s", attempt)
-            if attempt >= max_attempts:
-                return False, None, "app_creation_form_stuck"
-            continue
+            return _app_creation_failure(page, reason="app_creation_field_value_not_applied", logger=logger, phone_key=phone_key)
         if not _field_matches_any_selector(page, ["input[name='app_shortname']", "input#app_shortname"], short_name):
             if logger:
                 logger.warning("mytelegram_app_field_verification_failed field=app_shortname attempt=%s", attempt)
-            if attempt >= max_attempts:
-                return False, None, "app_creation_form_stuck"
-            continue
+            return _app_creation_failure(page, reason="app_creation_field_value_not_applied", logger=logger, phone_key=phone_key)
         if not _field_matches_any_selector(
             page,
             ["input[name='app_url']", "input#app_url", "input[name='url']", "input[type='url']"],
@@ -237,9 +253,7 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
         ):
             if logger:
                 logger.warning("mytelegram_app_field_verification_failed field=app_url attempt=%s", attempt)
-            if attempt >= max_attempts:
-                return False, None, "app_creation_form_stuck"
-            continue
+            return _app_creation_failure(page, reason="app_creation_field_value_not_applied", logger=logger, phone_key=phone_key)
         if not _field_matches_any_selector(
             page,
             ["textarea[name='app_desc']", "textarea#app_desc", "textarea[name='description']", "textarea"],
@@ -247,16 +261,15 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
         ):
             if logger:
                 logger.warning("mytelegram_app_field_verification_failed field=app_desc attempt=%s", attempt)
-            if attempt >= max_attempts:
-                return False, None, "app_creation_form_stuck"
-            continue
+            return _app_creation_failure(page, reason="app_creation_field_value_not_applied", logger=logger, phone_key=phone_key)
 
         if not _ensure_android_platform_selected(page, logger=logger):
+            last_reason = "app_creation_submit_platform_not_applied"
             if logger:
                 logger.warning("mytelegram_platform_android_not_confirmed attempt=%s", attempt)
-            if attempt >= max_attempts:
-                return False, None, "app_platform_not_selected"
-            continue
+            if attempt < attempt_limit and _is_retryable_app_creation_reason(last_reason):
+                continue
+            return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
 
         if logger:
             logger.info(
@@ -266,21 +279,23 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
                 bool(app_description),
             )
 
-        clicked = _click_any(
-            page,
-            [
-                "button:has-text('Create application')",
-                "input[value='Create application']",
-                "button[type='submit']",
-                "input[type='submit']",
-            ],
-            logger=logger,
-        )
-        if not clicked:
-            return False, None, "create_application_button_missing"
+        ready, ready_reason, ready_form_state = _wait_for_create_application_button_ready(page, logger=logger)
+        if not ready:
+            last_reason = ready_reason or "create_application_button_missing"
+            if logger:
+                logger.warning("mytelegram_create_button_not_ready attempt=%s reason=%s", attempt, last_reason)
+            if attempt < attempt_limit and _is_retryable_app_creation_reason(last_reason):
+                continue
+            return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
 
-        if logger:
-            logger.info("mytelegram_create_application_submit_clicked attempt=%s url=%s", attempt, _safe_page_url(page))
+        pre_submit_form_state = ready_form_state or _inspect_create_application_form(page)
+        _log_create_application_form_state(
+            pre_submit_form_state,
+            logger=logger,
+            prefix="mytelegram_create_form_before_submit",
+            attempt=attempt,
+        )
+        pre_submit_snapshot = _capture_create_application_submit_snapshot(page, form_state=pre_submit_form_state)
 
         submitted_fields = {
             "app_title": app_title,
@@ -290,114 +305,116 @@ def create_or_extract_app_credentials(page: Any, *, logger=None, max_attempts: i
             "app_desc": app_description,
         }
 
-        time.sleep(1.3)
-        immediate_state = _snapshot_apps_page(page)
-        validation_reason: Optional[str] = None
-        if _is_creation_form_still_visible(immediate_state):
-            if logger:
-                logger.info("mytelegram_create_application_primary_submit_not_advanced attempt=%s", attempt)
-            _fallback_submit_create_application(page, logger=logger)
-        field_validation_reason = _inspect_post_submit_field_validation(
+        _scroll_create_application_button_into_view(page, logger=logger)
+        clicked = _click_create_application_button(page, logger=logger)
+        if not clicked:
+            return _app_creation_failure(page, reason="create_application_button_missing", logger=logger, phone_key=phone_key)
+        if logger:
+            logger.info("mytelegram_create_application_submit_clicked attempt=%s url=%s", attempt, _safe_page_url(page))
+
+        time.sleep(1.1)
+        submit_state = _inspect_submit_progress(
             page,
+            pre_submit_snapshot=pre_submit_snapshot,
             submitted_fields=submitted_fields,
             logger=logger,
+            attempt=attempt,
+            stage="click",
             log_submit_context=True,
         )
-        if field_validation_reason:
-            validation_reason = field_validation_reason
-
-        submit_wait_deadline = time.time() + 22.0
-        if logger:
-            logger.info("create application extended wait active total_wait=22.0s poll_interval=1.0s")
-        tick = 0
-        while time.time() < submit_wait_deadline:
-            tick += 1
-            wait_state = _snapshot_apps_page(page)
-            _log_apps_page_state(
-                wait_state,
-                logger=logger,
-                prefix="mytelegram_apps_post_submit_wait",
-                attempt=attempt,
-                tick=tick,
-            )
-
-            api_id, api_hash = _extract_api_credentials(page)
-            if api_id and api_hash:
-                return True, {
-                    "api_id": api_id,
-                    "api_hash": api_hash,
-                    "app_title": app_title,
-                    "short_name": short_name,
-                }, None
-
-            if not validation_reason:
-                validation_reason = _detect_app_creation_validation_issue(wait_state.get("text_low", ""))
-            if not validation_reason:
-                field_validation_reason = _inspect_post_submit_field_validation(
-                    page,
-                    submitted_fields=submitted_fields,
-                    logger=logger if tick == 1 else None,
-                    log_submit_context=False,
-                )
-                if field_validation_reason:
-                    validation_reason = field_validation_reason
-            if validation_reason:
-                if logger:
-                    logger.warning("mytelegram_app_creation_validation_error attempt=%s reason=%s", attempt, validation_reason)
-                break
-            time.sleep(1.0)
-
-        try:
-            page.reload(wait_until="domcontentloaded", timeout=25_000)
-        except Exception:
-            pass
-
-        after_reload_state = _snapshot_apps_page(page)
-        _log_apps_page_state(
-            after_reload_state,
-            logger=logger,
-            prefix="mytelegram_apps_after_reload",
-            attempt=attempt,
-        )
-        api_id, api_hash = _extract_api_credentials(page)
-        if api_id and api_hash:
+        if submit_state.get("credentials_ready"):
             return True, {
-                "api_id": api_id,
-                "api_hash": api_hash,
+                "api_id": submit_state.get("api_id"),
+                "api_hash": submit_state.get("api_hash"),
                 "app_title": app_title,
                 "short_name": short_name,
             }, None
 
-        if not validation_reason:
-            validation_reason = _detect_app_creation_validation_issue(after_reload_state.get("text_low", ""))
-            if validation_reason and logger:
-                logger.warning("mytelegram_app_creation_validation_error attempt=%s reason=%s", attempt, validation_reason)
-        field_validation_reason = _inspect_post_submit_field_validation(
-            page,
-            submitted_fields=submitted_fields,
-            logger=logger,
-            log_submit_context=True,
-        )
-        if not validation_reason and field_validation_reason:
-            validation_reason = field_validation_reason
+        if (
+            bool(submit_state.get("same_form_visible"))
+            and (not bool(submit_state.get("validation_visible")))
+            and (not bool(submit_state.get("credentials_ready")))
+        ):
+            if logger:
+                logger.info("mytelegram_create_application_request_submit_fallback attempt=%s", attempt)
+            _fallback_submit_create_application(page, logger=logger)
+            time.sleep(1.1)
+            submit_state = _inspect_submit_progress(
+                page,
+                pre_submit_snapshot=pre_submit_snapshot,
+                submitted_fields=submitted_fields,
+                logger=logger,
+                attempt=attempt,
+                stage="request_submit",
+                log_submit_context=True,
+            )
+            if submit_state.get("credentials_ready"):
+                return True, {
+                    "api_id": submit_state.get("api_id"),
+                    "api_hash": submit_state.get("api_hash"),
+                    "app_title": app_title,
+                    "short_name": short_name,
+                }, None
 
-        final_reason = "api_credentials_not_found"
-        if _is_creation_form_still_visible(after_reload_state):
-            final_reason = validation_reason or "app_creation_form_stuck"
+        submit_wait_deadline = time.time() + 18.0
+        tick = 0
+        while time.time() < submit_wait_deadline:
+            tick += 1
+            if submit_state.get("credentials_ready"):
+                break
+            if submit_state.get("validation_visible"):
+                break
+            if submit_state.get("reason") in {"app_creation_submit_button_disabled", "app_creation_submit_platform_not_applied"}:
+                break
+            time.sleep(1.0)
+            submit_state = _inspect_submit_progress(
+                page,
+                pre_submit_snapshot=pre_submit_snapshot,
+                submitted_fields=submitted_fields,
+                logger=logger if tick == 1 else None,
+                attempt=attempt,
+                stage=f"wait_{tick}",
+                log_submit_context=False,
+            )
+            if submit_state.get("credentials_ready"):
+                break
+
+        if submit_state.get("credentials_ready"):
+            return True, {
+                "api_id": submit_state.get("api_id"),
+                "api_hash": submit_state.get("api_hash"),
+                "app_title": app_title,
+                "short_name": short_name,
+            }, None
+
+        final_form_state = _inspect_create_application_form(page)
+        _log_create_application_form_state(
+            final_form_state,
+            logger=logger,
+            prefix="mytelegram_create_form_after_submit",
+            attempt=attempt,
+        )
+        final_reason = str(submit_state.get("reason") or "") or "app_creation_form_stuck"
+        last_reason = final_reason
         if logger:
-            if bool((after_reload_state.get("markers") or {}).get("create_new_application")):
-                logger.info("mytelegram_create_application_form_still_present attempt=%s", attempt)
             logger.info(
-                "mytelegram_app_creation_attempt_failed attempt=%s reason=%s text_preview=%s html_preview=%s",
+                "mytelegram_app_creation_attempt_failed attempt=%s reason=%s url=%s",
                 attempt,
                 final_reason,
-                _sanitize_preview(after_reload_state.get("text", ""), limit=240),
-                _sanitize_preview(after_reload_state.get("html", ""), limit=240),
+                _safe_page_url(page),
             )
-        if attempt >= max_attempts:
-            return False, None, final_reason
+        if attempt < attempt_limit and _is_retryable_app_creation_reason(final_reason):
+            if logger:
+                logger.info("mytelegram_app_creation_retry attempt=%s next_attempt=%s reason=%s", attempt, attempt + 1, final_reason)
+            continue
+        return _app_creation_failure(page, reason=final_reason, logger=logger, phone_key=phone_key)
 
-    return False, None, "app_creation_form_stuck"
+    return _app_creation_failure(
+        page,
+        reason=last_reason or "app_creation_submit_same_form_no_validation",
+        logger=logger,
+        phone_key=phone_key,
+    )
 
 
 def _normalize_phone(phone_number: str | None) -> str:
@@ -578,6 +595,514 @@ def _log_apps_page_state(
     )
 
 
+def _app_creation_failure(
+    page: Any,
+    *,
+    reason: str,
+    logger=None,
+    phone_key: str | None = None,
+) -> tuple[bool, Optional[dict], Optional[str]]:
+    html_path, text_path = _dump_app_creation_debug_snapshot(
+        page,
+        reason=reason,
+        phone_key=phone_key,
+        logger=logger,
+    )
+    if logger:
+        logger.error(
+            "mytelegram_app_creation_failure reason=%s debug_html=%s debug_text=%s",
+            reason,
+            str(html_path or "none"),
+            str(text_path or "none"),
+        )
+    return False, None, reason
+
+
+def _dump_app_creation_debug_snapshot(
+    page: Any,
+    *,
+    reason: str,
+    phone_key: str | None = None,
+    logger=None,
+) -> tuple[Optional[Path], Optional[Path]]:
+    APP_CREATION_DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    phone_token = _safe_phone_key_fragment(phone_key)
+    base = f"app_creation_{phone_token}_{timestamp}"
+    html_path = APP_CREATION_DEBUG_DIR / f"{base}.html"
+    text_path = APP_CREATION_DEBUG_DIR / f"{base}.txt"
+
+    state = _snapshot_apps_page(page)
+    form_state = _inspect_create_application_form(page)
+    fingerprint = _compact_text_fingerprint(state.get("text_low", ""), limit=1200)
+    html_raw = str(state.get("html", "") or "")
+    compact_text = _sanitize_preview(str(state.get("text", "") or ""), limit=6000)
+    details = [
+        f"timestamp_utc={timestamp}",
+        f"reason={reason}",
+        f"phone_key={phone_key or 'unknown'}",
+        f"url={state.get('url') or 'unknown'}",
+        f"text_fingerprint={fingerprint}",
+        f"create_button_present={form_state.get('create_button_present')}",
+        f"create_button_enabled={form_state.get('create_button_enabled')}",
+        f"selected_platform_value={form_state.get('selected_platform_value') or ''}",
+        f"app_title={form_state.get('app_title') or ''}",
+        f"app_shortname={form_state.get('app_shortname') or ''}",
+        f"app_url={form_state.get('app_url') or ''}",
+        f"app_desc={_sanitize_preview(str(form_state.get('app_desc') or ''), limit=240)}",
+        f"hash_present={form_state.get('hash_present')}",
+        f"hash_value={form_state.get('hash_value') or ''}",
+        f"form_action={form_state.get('form_action') or ''}",
+        f"form_method={form_state.get('form_method') or ''}",
+        f"validation_candidates={' | '.join(form_state.get('validation_text_candidates') or [])}",
+        "",
+        "text_snapshot:",
+        compact_text,
+    ]
+
+    try:
+        html_path.write_text(html_raw, encoding="utf-8")
+    except Exception:
+        html_path = None
+    try:
+        text_path.write_text("\n".join(details), encoding="utf-8")
+    except Exception:
+        text_path = None
+    if logger:
+        logger.info(
+            "mytelegram_app_creation_debug_saved html=%s text=%s",
+            str(html_path or "none"),
+            str(text_path or "none"),
+        )
+    return html_path, text_path
+
+
+def _safe_phone_key_fragment(phone_key: str | None) -> str:
+    raw = str(phone_key or "").strip()
+    if not raw:
+        return "unknown_phone"
+    cleaned = "".join(ch for ch in raw if ch.isalnum() or ch in {"-", "_"})
+    return cleaned or "unknown_phone"
+
+
+def _is_retryable_app_creation_reason(reason: str | None) -> bool:
+    return bool(reason and reason in APP_CREATION_RETRYABLE_REASONS)
+
+
+def _generate_unique_app_names(used_short_names: set[str]) -> tuple[str, str]:
+    for _ in range(8):
+        title, short = _generate_app_names()
+        if short in used_short_names:
+            continue
+        used_short_names.add(short)
+        return title, short
+    title, short = _generate_app_names()
+    used_short_names.add(short)
+    return title, short
+
+
+def _wait_for_create_application_button_ready(
+    page: Any,
+    *,
+    logger=None,
+    timeout_seconds: float = 6.0,
+    poll_interval: float = 0.3,
+) -> tuple[bool, Optional[str], dict[str, Any]]:
+    deadline = time.time() + timeout_seconds
+    last_state: dict[str, Any] = {}
+    while time.time() < deadline:
+        form_state = _inspect_create_application_form(page)
+        last_state = form_state
+        create_present = bool(form_state.get("create_button_present"))
+        create_enabled = form_state.get("create_button_enabled")
+        if create_present and create_enabled is True:
+            return True, None, form_state
+        time.sleep(poll_interval)
+
+    create_present = bool(last_state.get("create_button_present"))
+    create_enabled = last_state.get("create_button_enabled")
+    if logger:
+        logger.info(
+            "mytelegram_create_button_ready_timeout present=%s enabled=%s",
+            create_present,
+            create_enabled,
+        )
+    if not create_present:
+        return False, "create_application_button_missing", last_state
+    return False, "app_creation_submit_button_disabled", last_state
+
+
+def _scroll_create_application_button_into_view(page: Any, *, logger=None) -> None:
+    try:
+        scrolled = bool(
+            page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => !!el && !(el.offsetParent === null);
+                  const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
+                  for (const node of candidates) {
+                    if (!isVisible(node)) continue;
+                    const text = String(node.innerText || node.textContent || node.value || "").toLowerCase();
+                    if (!text.includes("create application")) continue;
+                    if (typeof node.scrollIntoView === "function") {
+                      node.scrollIntoView({ block: "center", inline: "center" });
+                    }
+                    return true;
+                  }
+                  return false;
+                }
+                """
+            )
+        )
+        if logger and scrolled:
+            logger.info("mytelegram_create_button_scrolled_into_view")
+    except Exception:
+        if logger:
+            logger.info("mytelegram_create_button_scrolled_into_view skipped=true")
+
+
+def _click_create_application_button(page: Any, *, logger=None) -> bool:
+    clicked = _click_any(
+        page,
+        [
+            "button:has-text('Create application')",
+            "input[value='Create application']",
+        ],
+        logger=logger,
+    )
+    if clicked:
+        return True
+    try:
+        return bool(
+            page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => !!el && !(el.offsetParent === null);
+                  const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
+                  for (const node of candidates) {
+                    if (!isVisible(node)) continue;
+                    const text = String(node.innerText || node.textContent || node.value || "").toLowerCase();
+                    if (!text.includes("create application")) continue;
+                    node.click();
+                    return true;
+                  }
+                  return false;
+                }
+                """
+            )
+        )
+    except Exception:
+        return False
+
+
+def _capture_create_application_submit_snapshot(page: Any, *, form_state: dict[str, Any]) -> dict[str, Any]:
+    state = _snapshot_apps_page(page)
+    hash_value = str(form_state.get("hash_value") or "").strip()
+    if not hash_value:
+        hash_value = _extract_submit_hash_from_url(str(state.get("url") or ""))
+    return {
+        "url": str(state.get("url") or ""),
+        "hash_value": hash_value,
+        "field_values": {
+            "app_title": str(form_state.get("app_title") or ""),
+            "app_shortname": str(form_state.get("app_shortname") or ""),
+            "app_url": str(form_state.get("app_url") or ""),
+            "app_desc": str(form_state.get("app_desc") or ""),
+        },
+        "text_fingerprint": _compact_text_fingerprint(str(state.get("text_low") or ""), limit=1000),
+    }
+
+
+def _compact_text_fingerprint(text: str, *, limit: int = 1000) -> str:
+    compact = " ".join(str(text or "").lower().split())
+    if len(compact) <= limit:
+        return compact
+    return compact[:limit]
+
+
+def _extract_submit_hash_from_url(url: str) -> str:
+    query = parse_qs(urlparse(str(url or "")).query)
+    return str((query.get("hash") or [""])[0]).strip()
+
+
+def _inspect_submit_progress(
+    page: Any,
+    *,
+    pre_submit_snapshot: dict[str, Any],
+    submitted_fields: dict[str, str],
+    logger=None,
+    attempt: int,
+    stage: str,
+    log_submit_context: bool,
+) -> dict[str, Any]:
+    post_state = _snapshot_apps_page(page)
+    post_form = _inspect_create_application_form(page)
+    api_id, api_hash = _extract_api_credentials(page)
+    credentials_ready = bool(api_id and api_hash)
+
+    validation_reason = _inspect_post_submit_field_validation(
+        page,
+        submitted_fields=submitted_fields,
+        logger=logger if log_submit_context else None,
+        log_submit_context=log_submit_context,
+    )
+    if not validation_reason:
+        validation_reason = _detect_app_creation_validation_issue(post_state.get("text_low", ""))
+    validation_candidates = []
+    for raw_candidate in (post_form.get("validation_text_candidates") or []):
+        text = str(raw_candidate or "").strip()
+        if not text:
+            continue
+        if _is_static_shortname_helper_text(text.lower()):
+            continue
+        validation_candidates.append(text)
+    if not validation_reason and validation_candidates:
+        validation_reason = _detect_app_creation_validation_issue(" ".join(validation_candidates).lower())
+    first_visible_validation = _first_visible_validation_signal(page)
+    validation_visible = bool(validation_reason or validation_candidates or first_visible_validation)
+
+    current_url = str(post_state.get("url") or "")
+    current_hash = str(post_form.get("hash_value") or "").strip()
+    if not current_hash:
+        current_hash = _extract_submit_hash_from_url(current_url)
+    url_changed = current_url != str(pre_submit_snapshot.get("url") or "")
+    hash_changed = current_hash != str(pre_submit_snapshot.get("hash_value") or "")
+    text_fingerprint = _compact_text_fingerprint(str(post_state.get("text_low") or ""), limit=1000)
+    fingerprint_changed = text_fingerprint != str(pre_submit_snapshot.get("text_fingerprint") or "")
+
+    fields_still_present = _fields_still_present(page)
+    same_form_visible = _is_creation_form_still_visible(post_state)
+    reason = _classify_submit_failure_reason(
+        credentials_ready=credentials_ready,
+        validation_reason=validation_reason,
+        validation_visible=validation_visible,
+        form_state=post_form,
+        same_form_visible=same_form_visible,
+        fields_still_present=fields_still_present,
+        url_changed=url_changed,
+        hash_changed=hash_changed,
+        platform_selected=_is_android_platform_selected(page),
+    )
+
+    if logger:
+        logger.info(
+            "mytelegram_submit_compare attempt=%s stage=%s url_changed=%s hash_changed=%s fingerprint_changed=%s credentials=%s validation_visible=%s validation_reason=%s fields_still_present=%s same_form=%s reason=%s",
+            attempt,
+            stage,
+            url_changed,
+            hash_changed,
+            fingerprint_changed,
+            credentials_ready,
+            validation_visible,
+            validation_reason or "none",
+            fields_still_present,
+            same_form_visible,
+            reason or "none",
+        )
+    return {
+        "api_id": api_id,
+        "api_hash": api_hash,
+        "credentials_ready": credentials_ready,
+        "validation_reason": validation_reason,
+        "validation_visible": validation_visible,
+        "same_form_visible": same_form_visible,
+        "fields_still_present": fields_still_present,
+        "url_changed": url_changed,
+        "hash_changed": hash_changed,
+        "reason": reason,
+    }
+
+
+def _classify_submit_failure_reason(
+    *,
+    credentials_ready: bool,
+    validation_reason: str | None,
+    validation_visible: bool,
+    form_state: dict[str, Any],
+    same_form_visible: bool,
+    fields_still_present: bool,
+    url_changed: bool,
+    hash_changed: bool,
+    platform_selected: bool,
+) -> Optional[str]:
+    if credentials_ready:
+        return None
+    if validation_reason:
+        return validation_reason
+    selected_platform_value = str(form_state.get("selected_platform_value") or "")
+    if same_form_visible and not (_platform_value_is_android(selected_platform_value) or platform_selected):
+        return "app_creation_submit_platform_not_applied"
+    if same_form_visible and bool(form_state.get("create_button_present")) and form_state.get("create_button_enabled") is False:
+        return "app_creation_submit_button_disabled"
+    if same_form_visible and fields_still_present and not validation_visible:
+        if not url_changed and not hash_changed:
+            return "app_creation_submit_same_form_no_validation"
+        if not url_changed:
+            return "app_creation_submit_no_navigation"
+        return "app_creation_submit_same_form_no_validation"
+    if same_form_visible and not validation_visible:
+        return "app_creation_submit_no_navigation"
+    return "api_credentials_not_found"
+
+
+def _platform_value_is_android(value: str) -> bool:
+    low = str(value or "").strip().lower()
+    if not low:
+        return False
+    return ("android" in low) or (low == "app_platform_android")
+
+
+def _fields_still_present(page: Any) -> bool:
+    selectors = _app_creation_field_selectors()
+    required = ("app_title", "app_shortname", "app_url", "app_desc")
+    for field in required:
+        if not _first_present_selector(page, selectors.get(field, [])):
+            return False
+    return True
+
+
+def _log_create_application_form_state(
+    state: dict[str, Any],
+    *,
+    logger=None,
+    prefix: str,
+    attempt: Optional[int] = None,
+) -> None:
+    if not logger:
+        return
+    validation = state.get("validation_text_candidates") or []
+    validation_preview = " | ".join(_sanitize_preview(str(v or ""), limit=100) for v in validation[:4])
+    logger.info(
+        "%s attempt=%s create_button_present=%s create_button_enabled=%s selected_platform_value=%s app_title=%s app_shortname=%s app_url=%s app_desc=%s hash_present=%s hash_value=%s form_action=%s form_method=%s validation_candidates=%s",
+        prefix,
+        str(attempt) if attempt is not None else "-",
+        bool(state.get("create_button_present")),
+        state.get("create_button_enabled"),
+        _sanitize_preview(str(state.get("selected_platform_value") or ""), limit=80),
+        _sanitize_preview(str(state.get("app_title") or ""), limit=80),
+        _sanitize_preview(str(state.get("app_shortname") or ""), limit=80),
+        _sanitize_preview(str(state.get("app_url") or ""), limit=120),
+        _sanitize_preview(str(state.get("app_desc") or ""), limit=120),
+        bool(state.get("hash_present")),
+        _sanitize_preview(str(state.get("hash_value") or ""), limit=120),
+        _sanitize_preview(str(state.get("form_action") or ""), limit=180),
+        _sanitize_preview(str(state.get("form_method") or ""), limit=40),
+        validation_preview,
+    )
+
+
+def _inspect_create_application_form(page: Any) -> dict[str, Any]:
+    try:
+        raw = page.evaluate(
+            """
+            () => {
+              const normalize = (v) => String(v || "").replace(/\\s+/g, " ").trim();
+              const isVisible = (el) => !!el && !(el.offsetParent === null);
+              const bySelector = (selectors) => {
+                for (const sel of selectors) {
+                  const el = document.querySelector(sel);
+                  if (!el) continue;
+                  const val = normalize(el.value || el.getAttribute("value") || "");
+                  return val;
+                }
+                return "";
+              };
+              const findCreateButton = () => {
+                const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
+                for (const node of candidates) {
+                  if (!isVisible(node)) continue;
+                  const text = normalize(node.innerText || node.textContent || node.value || "").toLowerCase();
+                  if (text.includes("create application")) {
+                    return node;
+                  }
+                }
+                return null;
+              };
+              const createButton = findCreateButton();
+              const form = createButton ? (createButton.form || createButton.closest("form")) : document.querySelector("form");
+              const selectedPlatform =
+                document.querySelector("input[name='app_platform']:checked") ||
+                document.querySelector("input#app_platform_android:checked") ||
+                document.querySelector("input[value='android']:checked");
+              const platformValue = selectedPlatform
+                ? normalize(selectedPlatform.value || selectedPlatform.id || selectedPlatform.getAttribute("data-value") || "")
+                : "";
+              let hashInput =
+                (form ? form.querySelector("input[name='hash'], input#hash, input[type='hidden'][name*='hash']") : null) ||
+                document.querySelector("input[name='hash'], input#hash, input[type='hidden'][name*='hash']");
+              const hashValue = hashInput ? normalize(hashInput.value || hashInput.getAttribute("value") || "") : "";
+              const createEnabled = createButton
+                ? !(createButton.disabled || createButton.getAttribute("disabled") !== null || String(createButton.getAttribute("aria-disabled") || "").toLowerCase() === "true")
+                : null;
+
+              const validationSelectors = [
+                ".text-danger",
+                ".help-block",
+                ".alert",
+                ".alert-danger",
+                ".has-error",
+                "[class*='error']",
+                "[class*='invalid']",
+                "[class*='danger']"
+              ];
+              const candidates = [];
+              const seen = new Set();
+              for (const sel of validationSelectors) {
+                const nodes = Array.from(document.querySelectorAll(sel));
+                for (const node of nodes) {
+                  if (!isVisible(node)) continue;
+                  const txt = normalize(node.innerText || node.textContent || "");
+                  if (!txt) continue;
+                  const key = txt.toLowerCase();
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  candidates.push(txt);
+                  if (candidates.length >= 12) break;
+                }
+                if (candidates.length >= 12) break;
+              }
+              return {
+                create_button_present: !!createButton,
+                create_button_enabled: createEnabled,
+                selected_platform_value: platformValue,
+                app_title: bySelector(["input[name='app_title']", "input#app_title"]),
+                app_shortname: bySelector(["input[name='app_shortname']", "input#app_shortname"]),
+                app_url: bySelector(["input[name='app_url']", "input#app_url", "input[name='url']", "input[type='url']"]),
+                app_desc: bySelector(["textarea[name='app_desc']", "textarea#app_desc", "textarea[name='description']", "textarea"]),
+                hash_present: !!hashInput,
+                hash_value: hashValue,
+                form_action: normalize(form ? (form.getAttribute("action") || form.action || "") : ""),
+                form_method: normalize(form ? (form.getAttribute("method") || form.method || "") : ""),
+                validation_text_candidates: candidates,
+              };
+            }
+            """
+        ) or {}
+    except Exception:
+        raw = {}
+    validation_raw = raw.get("validation_text_candidates") if isinstance(raw, dict) else []
+    validation_candidates: list[str] = []
+    if isinstance(validation_raw, list):
+        for item in validation_raw:
+            text = " ".join(str(item or "").split()).strip()
+            if text:
+                validation_candidates.append(text)
+    return {
+        "create_button_present": bool(raw.get("create_button_present")) if isinstance(raw, dict) else False,
+        "create_button_enabled": raw.get("create_button_enabled") if isinstance(raw, dict) else None,
+        "selected_platform_value": str(raw.get("selected_platform_value") or "") if isinstance(raw, dict) else "",
+        "app_title": str(raw.get("app_title") or "") if isinstance(raw, dict) else "",
+        "app_shortname": str(raw.get("app_shortname") or "") if isinstance(raw, dict) else "",
+        "app_url": str(raw.get("app_url") or "") if isinstance(raw, dict) else "",
+        "app_desc": str(raw.get("app_desc") or "") if isinstance(raw, dict) else "",
+        "hash_present": bool(raw.get("hash_present")) if isinstance(raw, dict) else False,
+        "hash_value": str(raw.get("hash_value") or "") if isinstance(raw, dict) else "",
+        "form_action": str(raw.get("form_action") or "") if isinstance(raw, dict) else "",
+        "form_method": str(raw.get("form_method") or "") if isinstance(raw, dict) else "",
+        "validation_text_candidates": validation_candidates,
+    }
+
+
 def _detect_app_creation_validation_issue(text_low: str) -> Optional[str]:
     markers = [
         ("short name has already been taken", "duplicate_short_name"),
@@ -641,24 +1166,44 @@ def _ensure_android_platform_selected(page: Any, *, logger=None) -> bool:
     return False
 
 
-def _fallback_submit_create_application(page: Any, *, logger=None) -> None:
-    try:
-        _focus_last_description_field(page)
-        page.keyboard.press("Enter")
-        if logger:
-            logger.info("mytelegram_create_application_fallback_submit method=enter")
-    except Exception:
-        pass
+def _fallback_submit_create_application(page: Any, *, logger=None) -> bool:
     try:
         submitted = bool(
             page.evaluate(
-                "() => { const f = document.querySelector('form'); if (!f) return false; if (typeof f.requestSubmit === 'function') { f.requestSubmit(); return true; } f.submit(); return true; }"
+                """
+                () => {
+                  const isVisible = (el) => !!el && !(el.offsetParent === null);
+                  const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
+                  let createButton = null;
+                  for (const node of candidates) {
+                    if (!isVisible(node)) continue;
+                    const text = String(node.innerText || node.textContent || node.value || "").toLowerCase();
+                    if (text.includes("create application")) {
+                      createButton = node;
+                      break;
+                    }
+                  }
+                  if (!createButton) return false;
+                  const form = createButton.form || createButton.closest("form");
+                  if (!form) return false;
+                  if (typeof form.requestSubmit === "function") {
+                    form.requestSubmit(createButton);
+                    return true;
+                  }
+                  form.submit();
+                  return true;
+                }
+                """
             )
         )
-        if logger and submitted:
-            logger.info("mytelegram_create_application_fallback_submit method=form_submit")
+        if logger:
+            logger.info(
+                "mytelegram_create_application_fallback_submit method=request_submit submitted=%s",
+                submitted,
+            )
+        return submitted
     except Exception:
-        pass
+        return False
 
 
 def _focus_last_description_field(page: Any) -> None:

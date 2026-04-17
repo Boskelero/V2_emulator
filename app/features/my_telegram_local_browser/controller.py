@@ -44,6 +44,32 @@ HTTP_PROXY_REMOVAL_REASONS = {
     "browser_proxy_auth_not_supported",
     "proxy_navigation_failed",
 }
+APP_CREATION_RELATED_REASONS = {
+    "app_title_field_missing",
+    "app_short_name_field_missing",
+    "app_url_field_missing",
+    "app_description_field_missing",
+    "app_creation_field_value_not_applied",
+    "duplicate_short_name",
+    "invalid_short_name",
+    "url_invalid",
+    "url_required",
+    "description_required",
+    "description_invalid",
+    "title_required",
+    "title_invalid",
+    "platform_required",
+    "field_validation_error",
+    "app_creation_validation_unknown",
+    "api_credentials_not_found",
+    "create_application_button_missing",
+    "app_creation_form_stuck",
+    "app_creation_submit_no_navigation",
+    "app_creation_submit_same_form_no_validation",
+    "app_creation_submit_button_disabled",
+    "app_creation_submit_platform_not_applied",
+    "api_create_failed",
+}
 
 
 def run_local_browser_login_flow(
@@ -304,7 +330,12 @@ def run_local_browser_create_api_flow(
 
         if logger:
             logger.info("mytelegram_api_form_started")
-        creds_ok, creds, creds_reason = create_or_extract_app_credentials(session.page, logger=logger, max_attempts=1)
+        creds_ok, creds, creds_reason = create_or_extract_app_credentials(
+            session.page,
+            logger=logger,
+            max_attempts=3,
+            phone_key=phone_key,
+        )
         if logger:
             logger.info(
                 "mytelegram_api_credentials_result ok=%s reason=%s url=%s",
@@ -313,6 +344,13 @@ def run_local_browser_create_api_flow(
                 getattr(session.page, "url", "unknown"),
             )
         if not creds_ok or not creds:
+            _save_storage_state(session, state_path=state_path, logger=logger)
+            _mark_api_creation_retry_ready(
+                phone_key=phone_key,
+                reason=creds_reason or "api_create_failed",
+                creation_method="local_browser",
+                logger=logger,
+            )
             _mark_local_browser_api_state(phone_key=phone_key, success=False, reason=creds_reason or "api_create_failed")
             return False, creds_reason or "api_create_failed"
 
@@ -458,7 +496,18 @@ def _proxy_line_host_port(proxy_line: str) -> tuple[Optional[str], Optional[str]
 
 
 def _should_remove_proxy_on_failure(reason: str | None) -> bool:
+    if _is_app_creation_related_reason(reason):
+        return False
     return bool(reason and reason in HTTP_PROXY_REMOVAL_REASONS)
+
+
+def _is_app_creation_related_reason(reason: str | None) -> bool:
+    token = str(reason or "").strip().lower()
+    if not token:
+        return False
+    if token.startswith("app_creation_"):
+        return True
+    return token in APP_CREATION_RELATED_REASONS
 
 
 def run_proxied_mytelegram_full_flow(
@@ -734,6 +783,10 @@ def run_proxied_mytelegram_full_flow(
                         )
                         return False, "local_browser_login_not_confirmed"
 
+                _save_storage_state(session, state_path=state_path, logger=logger)
+                if logger:
+                    logger.info("mytelegram_proxied_login_state_preserved_for_api_retry")
+
                 apps_ok, apps_reason = ensure_apps_page(session.page, logger=logger)
                 if not apps_ok:
                     fail_reason = apps_reason or "apps_page_open_failed"
@@ -756,7 +809,12 @@ def run_proxied_mytelegram_full_flow(
                     logger.info("headless apps settle wait started wait=%.1fs headless=%s", apps_settle_wait, headless)
                 time.sleep(apps_settle_wait)
 
-                creds_ok, creds, creds_reason = create_or_extract_app_credentials(session.page, logger=logger, max_attempts=1)
+                creds_ok, creds, creds_reason = create_or_extract_app_credentials(
+                    session.page,
+                    logger=logger,
+                    max_attempts=3,
+                    phone_key=phone_key,
+                )
                 if logger:
                     logger.info(
                         "mytelegram_proxied_credentials_result ok=%s reason=%s url=%s",
@@ -766,6 +824,13 @@ def run_proxied_mytelegram_full_flow(
                     )
                 if not creds_ok or not creds:
                     fail_reason = creds_reason or "api_create_failed"
+                    _save_storage_state(session, state_path=state_path, logger=logger)
+                    _mark_api_creation_retry_ready(
+                        phone_key=phone_key,
+                        reason=fail_reason,
+                        creation_method="proxied_browser",
+                        logger=logger,
+                    )
                     _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
                     return False, fail_reason
                 if logger:
@@ -1346,6 +1411,32 @@ def _mark_local_browser_api_state(*, phone_key: str, success: bool, reason: str 
         }
     }
     update_account_record(phone_key, patch)
+
+
+def _mark_api_creation_retry_ready(
+    *,
+    phone_key: str,
+    reason: str | None,
+    creation_method: str,
+    logger=None,
+) -> None:
+    update_account_record(
+        phone_key,
+        {
+            "my_telegram": {
+                "creation_method": creation_method,
+                "creation_status": "api_creation_failed",
+                "creation_reason": reason or "api_create_failed",
+                "creation_last_attempt_at": datetime.now(timezone.utc).isoformat(),
+            }
+        },
+    )
+    if logger:
+        logger.info(
+            "mytelegram_api_creation_retry_ready method=%s reason=%s",
+            creation_method,
+            reason or "api_create_failed",
+        )
 
 
 def _mark_proxied_browser_state(*, phone_key: str, success: bool, reason: str | None, headless: bool) -> None:

@@ -14,6 +14,33 @@ from app.features.my_telegram_local_browser.browser_launcher import (
     check_local_browser_dependencies,
 )
 
+APP_CREATION_SUBMIT_REASONS = {
+    "app_title_field_missing",
+    "app_short_name_field_missing",
+    "app_url_field_missing",
+    "app_description_field_missing",
+    "app_creation_field_value_not_applied",
+    "duplicate_short_name",
+    "invalid_short_name",
+    "create_application_button_missing",
+    "app_creation_submit_no_navigation",
+    "app_creation_submit_same_form_no_validation",
+    "app_creation_submit_button_disabled",
+    "app_creation_submit_platform_not_applied",
+    "app_creation_form_stuck",
+    "api_create_failed",
+    "api_credentials_not_found",
+}
+
+
+def _is_app_creation_submit_reason(reason: str | None) -> bool:
+    token = str(reason or "").strip().lower()
+    if not token:
+        return False
+    if token.startswith("app_creation_"):
+        return True
+    return token in APP_CREATION_SUBMIT_REASONS
+
 
 def _preflight_or_print(parent_menu, *, logger_name: str = "my_telegram.local_browser"):
     logger = parent_menu.logger.getChild(logger_name)
@@ -190,6 +217,8 @@ def run_proxied_headless_mytelegram_full_flow_cli(parent_menu) -> bool:
         print(f"Proxied headless MyTelegram full flow failed: {reason or 'unknown error'}")
         if reason == "http_proxy_list_empty":
             print("HTTP proxy list is empty or missing. Add proxies to app/features/proxy/http-proxy-list.txt and retry.")
+        if _is_app_creation_submit_reason(reason):
+            print("MyTelegram login succeeded but app creation failed. Retry with option 6 Proxied Browser Debug Flow or option 2 Local Browser Create API Only.")
     return ok
 
 

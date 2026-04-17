@@ -18,8 +18,38 @@ from app.features.sockstun import ensure_sockstun_installed, load_sockstun_confi
 from app.features.sockstun.set_proxy import set_proxy as set_sockstun_proxy
 from app.features.sockstun.verify_ip import verify_ip
 from app.features.telegram import check_proxy_ip_allowed
-from app.features.my_telegram_local_browser.controller import run_proxied_mytelegram_full_flow
+from app.features.my_telegram_local_browser.controller import (
+    run_proxied_mytelegram_debug_flow,
+    run_proxied_mytelegram_full_flow,
+)
 from app.features.session.controller import build_session
+
+MYTG_DEBUG_FALLBACK_REASONS = {
+    "app_title_field_missing",
+    "app_short_name_field_missing",
+    "app_url_field_missing",
+    "app_description_field_missing",
+    "app_creation_field_value_not_applied",
+    "duplicate_short_name",
+    "invalid_short_name",
+    "url_invalid",
+    "url_required",
+    "description_required",
+    "description_invalid",
+    "title_required",
+    "title_invalid",
+    "platform_required",
+    "field_validation_error",
+    "app_creation_validation_unknown",
+    "api_credentials_not_found",
+    "create_application_button_missing",
+    "app_creation_form_stuck",
+    "app_creation_submit_no_navigation",
+    "app_creation_submit_same_form_no_validation",
+    "app_creation_submit_button_disabled",
+    "app_creation_submit_platform_not_applied",
+    "api_create_failed",
+}
 
 
 @dataclass
@@ -1104,7 +1134,7 @@ class CycleRunner:
             runtime_name=runtime_name,
             serial=serial,
         )
-        local_ok, local_reason = run_proxied_mytelegram_full_flow(
+        headless_ok, headless_reason = run_proxied_mytelegram_full_flow(
             backend=backend,
             instance_name=runtime_name,
             adb=backend.adb if backend else None,
@@ -1112,10 +1142,74 @@ class CycleRunner:
             logger=local_logger,
             headless=True,
         )
-        if local_ok:
+        self.logger.info("mytelegram_headless_result ok=%s reason=%s", headless_ok, headless_reason or "none")
+        if headless_ok:
             self.logger.info("Proxied HTTP browser flow success")
         else:
-            self.logger.warning("Proxied HTTP browser flow failed: reason=%s", local_reason)
+            self.logger.warning("Proxied HTTP browser flow failed: reason=%s", headless_reason)
+
+        mytg_attempt_ok = bool(headless_ok)
+        mytg_reason = headless_reason
+
+        readiness = self._current_mytelegram_readiness()
+        configured = bool(readiness.get("configured"))
+        api_id_present = bool(readiness.get("api_id_present"))
+        api_hash_present = bool(readiness.get("api_hash_present"))
+        creation_status = readiness.get("creation_status")
+        creation_reason = readiness.get("creation_reason")
+        self.logger.info(
+            "mytelegram_account_readiness configured=%s api_id_present=%s api_hash_present=%s creation_status=%s creation_reason=%s",
+            configured,
+            api_id_present,
+            api_hash_present,
+            creation_status or "none",
+            creation_reason or "none",
+        )
+
+        if configured:
+            self.logger.info("mytelegram_already_configured_skip_debug")
+            if not headless_ok:
+                self.logger.info("mytelegram_headless_failed_but_credentials_present_continue")
+        elif headless_ok:
+            self.logger.info("mytelegram_headless_success_but_credentials_missing_preserve_partial")
+        else:
+            if headless_reason == "mytelegram_rate_limited":
+                self.logger.info("mytelegram_rate_limited_credentials_missing_preserve_partial")
+                self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
+            elif self._is_mytg_debug_fallback_reason(headless_reason):
+                self.logger.info("mytelegram_debug_fallback_start reason=%s", headless_reason or "unknown")
+                debug_ok, debug_reason = run_proxied_mytelegram_debug_flow(
+                    backend=backend,
+                    instance_name=runtime_name,
+                    adb=backend.adb if backend else None,
+                    serial=serial,
+                    logger=local_logger,
+                )
+                self.logger.info("mytelegram_debug_fallback_result ok=%s reason=%s", debug_ok, debug_reason or "none")
+                mytg_attempt_ok = mytg_attempt_ok or bool(debug_ok)
+                if debug_reason:
+                    mytg_reason = debug_reason
+
+                readiness = self._current_mytelegram_readiness()
+                configured = bool(readiness.get("configured"))
+                api_id_present = bool(readiness.get("api_id_present"))
+                api_hash_present = bool(readiness.get("api_hash_present"))
+                creation_status = readiness.get("creation_status")
+                creation_reason = readiness.get("creation_reason")
+                self.logger.info(
+                    "mytelegram_account_readiness configured=%s api_id_present=%s api_hash_present=%s creation_status=%s creation_reason=%s",
+                    configured,
+                    api_id_present,
+                    api_hash_present,
+                    creation_status or "none",
+                    creation_reason or "none",
+                )
+                if configured:
+                    self.logger.info("mytelegram_debug_fallback_succeeded_continue")
+                else:
+                    self.logger.info("mytelegram_debug_fallback_skipped reason=credentials_missing_after_debug")
+            else:
+                self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
 
         session_type = self._current_session_type()
         self.logger.info("session_build_mode=%s", session_type)
@@ -1125,21 +1219,6 @@ class CycleRunner:
 
         from app.features.fivesim.storage import update_account_record
 
-        configured = False
-        api_id_present = False
-        api_hash_present = False
-        try:
-            from app.features.fivesim.storage import load_current_account_record
-            record = load_current_account_record() or {}
-            mt_block = record.get("my_telegram") or {}
-            api_id_present = bool(mt_block.get("api_id"))
-            api_hash_present = bool(mt_block.get("api_hash"))
-            configured = bool(api_id_present and api_hash_present)
-        except Exception:
-            configured = False
-            api_id_present = False
-            api_hash_present = False
-
         self.logger.info(
             "session_build_gate configured=%s api_id_present=%s api_hash_present=%s",
             configured,
@@ -1147,7 +1226,8 @@ class CycleRunner:
             api_hash_present,
         )
 
-        if local_ok and configured:
+        if configured:
+            self.logger.info("mytelegram_ready_for_session_build")
             self.logger.info("mytelegram_api_creation_success")
             self.logger.info("session_build_delay_start wait=30s")
             time.sleep(30)
@@ -1198,19 +1278,19 @@ class CycleRunner:
                         self.logger.warning("session_build_both_failed reason=%s", session_reason)
                     else:
                         self.logger.info("session_build_both_success")
-        elif local_ok and not configured:
+        elif mytg_attempt_ok and not configured:
             self.logger.warning("mytelegram_login_ok_api_missing")
             self.logger.info("session_build_skipped_missing_api_credentials")
 
         if phone_key:
-            if not local_ok:
+            if not configured and not mytg_attempt_ok:
                 update_account_record(
                     phone_key,
                     {
                         "state": "MYTG_PENDING",
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": f"local_browser_failed:{local_reason or 'unknown'}",
+                        "partial_reason": f"local_browser_failed:{mytg_reason or 'unknown'}",
                         "rescue_needed": True,
                         "final_status": None,
                         "telegram": {"logged_in": True},
@@ -1260,7 +1340,7 @@ class CycleRunner:
                     },
                 )
 
-        if local_ok and configured and session_ok and session_string:
+        if configured and session_ok and session_string:
             self.logger.info("final_success_clear_chats_start")
             final_clear_reason = None
             try:
@@ -1316,15 +1396,15 @@ class CycleRunner:
                 mytelegram_ready=True,
             )
 
-        if not local_ok:
-            reason = f"local_browser_failed:{local_reason or 'unknown'}"
+        if not configured and not mytg_attempt_ok:
+            reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
             account_state = "MYTG_PENDING"
             partial_reason = reason
-        elif local_ok and not configured:
+        elif not configured:
             reason = "telegram_ok_mytg_pending:mytelegram_api_missing"
             account_state = "MYTG_API_FORM_PENDING"
             partial_reason = "mytelegram_api_missing"
-        elif local_ok:
+        else:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
             account_state = "SESSION_PENDING"
             partial_reason = (session_reason or "session_not_generated")
@@ -1342,7 +1422,7 @@ class CycleRunner:
             preserve_runtime=True,
             tg_logged_in=True,
             session_ready=False,
-            mytelegram_ready=local_ok,
+            mytelegram_ready=configured,
         )
 
     def _current_phone_key(self) -> Optional[str]:
@@ -1352,6 +1432,36 @@ class CycleRunner:
             return None
         record = load_current_account_record() or {}
         return record.get("phone_key")
+
+    def _current_mytelegram_readiness(self) -> Dict[str, Any]:
+        readiness: Dict[str, Any] = {
+            "configured": False,
+            "api_id_present": False,
+            "api_hash_present": False,
+            "creation_status": None,
+            "creation_reason": None,
+        }
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+            record = load_current_account_record() or {}
+        except Exception:
+            return readiness
+
+        mt_block = record.get("my_telegram") or {}
+        api_id_present = bool(mt_block.get("api_id"))
+        api_hash_present = bool(mt_block.get("api_hash"))
+        readiness["api_id_present"] = api_id_present
+        readiness["api_hash_present"] = api_hash_present
+        readiness["configured"] = bool(api_id_present and api_hash_present)
+        readiness["creation_status"] = mt_block.get("creation_status")
+        readiness["creation_reason"] = mt_block.get("creation_reason")
+        return readiness
+
+    def _is_mytg_debug_fallback_reason(self, reason: str | None) -> bool:
+        token = str(reason or "").strip().lower()
+        if not token:
+            return False
+        return token in MYTG_DEBUG_FALLBACK_REASONS
 
     def _current_session_type(self) -> str:
         try:
