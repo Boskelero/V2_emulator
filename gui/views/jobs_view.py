@@ -29,16 +29,16 @@ class JobsView(tk.Frame):
             self,
             title="Jobs",
             note="Create and run one real job at a time. GUI wraps existing job/workflow services.",
-            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Pause Job", "Delete Job", "Copy Job ID"],
+            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Delete Job", "Copy Job ID"],
             action_map={
                 "Refresh": self.refresh,
                 "Create Job": self._create_job,
                 "Set Active": self._set_active_job,
                 "Run Job": self._run_job,
-                "Pause Job": self._pause_job,
                 "Delete Job": self._delete_job,
                 "Copy Job ID": self._copy_selected_job_id,
             },
+            primary_actions={"Create Job", "Run Job"},
             enabled=True,
         ).pack(fill="x", pady=(0, 10))
 
@@ -462,8 +462,8 @@ class _CreateJobDialog(tk.Toplevel):
 
         footer = tk.Frame(body, bg=APP_COLORS["panel"])
         footer.pack(fill="x", pady=(12, 0))
-        ttk.Button(footer, text="Cancel", command=self._on_cancel).pack(side="right")
-        ttk.Button(footer, text="Create Job", command=self._on_create).pack(side="right", padx=(0, 8))
+        ttk.Button(footer, text="Cancel", style="Secondary.TButton", command=self._on_cancel).pack(side="right")
+        ttk.Button(footer, text="Create Job", style="Primary.TButton", command=self._on_create).pack(side="right", padx=(0, 8))
 
         self.bind("<Return>", self._on_enter)
         self.bind("<Escape>", self._on_escape)

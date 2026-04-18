@@ -68,20 +68,75 @@ def apply_theme(root: tk.Tk) -> None:
 
     style.configure(
         "TButton",
-        font=(FONT_FAMILY, 10),
-        padding=(10, 6),
-        borderwidth=0,
+        font=(FONT_FAMILY, 10, "bold"),
+        padding=(12, 7),
+        borderwidth=1,
         relief="flat",
+        background=APP_COLORS["panel_alt"],
+        foreground=APP_COLORS["text"],
+    )
+    style.map(
+        "TButton",
+        background=[
+            ("pressed", "#1a2737"),
+            ("active", "#223247"),
+            ("disabled", "#1a212d"),
+        ],
+        foreground=[("disabled", "#6d7f93")],
+        bordercolor=[
+            ("pressed", APP_COLORS["accent"]),
+            ("active", APP_COLORS["accent"]),
+            ("disabled", "#2a3340"),
+            ("!disabled", APP_COLORS["border"]),
+        ],
+    )
+    style.configure(
+        "Secondary.TButton",
+        font=(FONT_FAMILY, 10, "bold"),
+        padding=(12, 7),
+        borderwidth=1,
+        relief="flat",
+        background=APP_COLORS["panel_alt"],
+        foreground=APP_COLORS["text"],
+    )
+    style.map(
+        "Secondary.TButton",
+        background=[
+            ("pressed", "#1a2737"),
+            ("active", "#223247"),
+            ("disabled", "#1a212d"),
+        ],
+        foreground=[("disabled", "#6d7f93")],
+        bordercolor=[
+            ("pressed", APP_COLORS["accent"]),
+            ("active", APP_COLORS["accent"]),
+            ("disabled", "#2a3340"),
+            ("!disabled", APP_COLORS["border"]),
+        ],
     )
     style.configure(
         "Primary.TButton",
         background=APP_COLORS["accent"],
-        foreground="#0d141f",
+        foreground="#0b1622",
+        font=(FONT_FAMILY, 10, "bold"),
+        padding=(12, 7),
+        borderwidth=1,
+        relief="flat",
     )
     style.map(
         "Primary.TButton",
-        background=[("active", "#58b7ff"), ("disabled", "#2a4158")],
+        background=[
+            ("pressed", "#2c95e5"),
+            ("active", "#58b7ff"),
+            ("disabled", "#2a4158"),
+        ],
         foreground=[("disabled", "#6f8498")],
+        bordercolor=[
+            ("pressed", "#7bc5ff"),
+            ("active", "#7bc5ff"),
+            ("disabled", "#2a4158"),
+            ("!disabled", APP_COLORS["accent"]),
+        ],
     )
 
     style.configure(
@@ -102,4 +157,3 @@ def apply_theme(root: tk.Tk) -> None:
         font=(FONT_FAMILY, 9, "bold"),
     )
     style.map("Treeview", background=[("selected", "#2e4c69")], foreground=[("selected", APP_COLORS["text"])])
-

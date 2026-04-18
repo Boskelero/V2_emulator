@@ -15,6 +15,7 @@ from gui.views.proxies_view import ProxiesView
 from gui.views.runtimes_view import RuntimesView
 from gui.views.sessions_view import SessionsView
 from gui.views.settings_view import SettingsView
+from gui.utils.assets import apply_window_icon, load_app_logo
 from gui.widgets.header import HeaderBar
 from gui.widgets.sidebar import Sidebar
 
@@ -25,6 +26,9 @@ class MainWindow:
         self.root.title("Automation Control Panel - Desktop GUI")
         self.root.geometry("1280x800")
         self.root.minsize(1120, 700)
+        self._taskbar_icon = load_app_logo(self.root, max_size=64)
+        apply_window_icon(self.root, icon_photo=self._taskbar_icon)
+        self._app_logo = load_app_logo(self.root, max_size=38)
 
         apply_theme(root)
         self.data_provider = self._build_provider()
@@ -53,6 +57,7 @@ class MainWindow:
             title=header_context.title,
             subtitle=header_context.subtitle,
             environment=header_context.environment,
+            logo_image=self._app_logo,
         )
         self.header.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 8))
 

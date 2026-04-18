@@ -7,6 +7,13 @@ from typing import Callable
 from gui.theme import APP_COLORS, FONT_FAMILY
 
 
+DEFAULT_PRIMARY_ACTIONS = {
+    "Run Job",
+    "Create Job",
+    "Save",
+}
+
+
 class ActionBar(tk.Frame):
     def __init__(
         self,
@@ -17,6 +24,7 @@ class ActionBar(tk.Frame):
         actions: list[str],
         action_map: dict[str, Callable[[], None]] | None = None,
         enabled_actions: set[str] | None = None,
+        primary_actions: set[str] | None = None,
         enabled: bool = False,
     ):
         super().__init__(
@@ -51,15 +59,20 @@ class ActionBar(tk.Frame):
         right.pack(side="right")
         handlers = action_map or {}
         enabled_actions = enabled_actions or set(actions)
+        primary_actions = set(primary_actions or set())
+        for action in actions:
+            if action in DEFAULT_PRIMARY_ACTIONS:
+                primary_actions.add(action)
         for action in actions:
             handler = handlers.get(action)
+            style_name = "Primary.TButton" if action in primary_actions else "Secondary.TButton"
             button = ttk.Button(
                 right,
                 text=action,
-                style="Primary.TButton",
+                style=style_name,
                 command=handler if handler else (lambda: None),
             )
             is_enabled = enabled and (action in enabled_actions) and (handler is not None)
             if not is_enabled:
                 button.state(["disabled"])
-            button.pack(side="left", padx=4)
+            button.pack(side="left", padx=(0, 6))

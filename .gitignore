@@ -1,51 +1,89 @@
-# Byte-compiled / cache
+# -----------------------------
+# Python cache / bytecode
+# -----------------------------
 __pycache__/
 *.py[cod]
 *.pyo
 *.pyd
 *.so
 
-# Virtual envs
+# -----------------------------
+# Virtual environments
+# -----------------------------
 .venv/
 venv/
 env/
 
-# Environments / secrets
-.env
-.env.local
-.env.*
-
+# -----------------------------
 # Logs
+# -----------------------------
 logs/
 *.log
 *.log.*
 
-# IDE / tooling
+# -----------------------------
+# Runtime data (generated)
+# -----------------------------
+data/runtime/
+data/accounts/
+data/sessions/
+data/browser_state/
+data/mytelegram_browser_state/
+data/debug/
+sessions/
+
+# -----------------------------
+# Local proxy pools (machine/local data)
+# -----------------------------
+app/features/proxy/proxy-list.txt
+app/features/proxy/http-proxy-list.txt
+
+# -----------------------------
+# Secrets / local env
+# -----------------------------
+.env
+.env.local
+.env.*
+!.env.example
+
+# -----------------------------
+# Editor / tooling
+# -----------------------------
 .vscode/
 .idea/
 *.swp
 *.swo
 .ruff_cache/
-
-# Python tooling caches
 .pytest_cache/
 .mypy_cache/
 .coverage
 htmlcov/
 
-# Data outputs (keep config/data structure but ignore generated files)
-data/exports/*
-data/sessions/*
-data/accounts/
-data/runtime/
-sessions/
-# Local assets
-app/features/proxy/proxy-list.txt
-
-# OS
+# -----------------------------
+# OS junk
+# -----------------------------
 .DS_Store
 Thumbs.db
+Desktop.ini
 
+# -----------------------------
+# Build / distribution artifacts
+# -----------------------------
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
 
-config/telegram.apk
+# -----------------------------
+# APK binaries (local deployment artifacts)
+# -----------------------------
 config/*.apk
+
+# -----------------------------
+# Keep project configs & GUI assets tracked
+# -----------------------------
+!config/
+!config/*.toml
+!gui/assets/
+!gui/assets/icons/
+!gui/assets/images/

@@ -7,7 +7,15 @@ from gui.widgets.status_badge import StatusBadge
 
 
 class HeaderBar(tk.Frame):
-    def __init__(self, parent: tk.Widget, *, title: str, subtitle: str, environment: str):
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        title: str,
+        subtitle: str,
+        environment: str,
+        logo_image: tk.PhotoImage | None = None,
+    ):
         super().__init__(
             parent,
             bg=APP_COLORS["panel"],
@@ -18,19 +26,29 @@ class HeaderBar(tk.Frame):
         )
         self.base_title = title
         self.subtitle = subtitle
+        self._logo_image = logo_image
 
         left = tk.Frame(self, bg=APP_COLORS["panel"])
         left.pack(side="left", fill="x", expand=True)
 
+        title_row = tk.Frame(left, bg=APP_COLORS["panel"])
+        title_row.pack(fill="x")
+        if self._logo_image is not None:
+            tk.Label(
+                title_row,
+                image=self._logo_image,
+                bg=APP_COLORS["panel"],
+            ).pack(side="left", padx=(0, 10))
+
         self.title_label = tk.Label(
-            left,
+            title_row,
             text=title,
             bg=APP_COLORS["panel"],
             fg=APP_COLORS["text"],
             font=(FONT_FAMILY, 16, "bold"),
             anchor="w",
         )
-        self.title_label.pack(fill="x")
+        self.title_label.pack(side="left", fill="x", expand=True)
 
         self.subtitle_label = tk.Label(
             left,
@@ -48,4 +66,3 @@ class HeaderBar(tk.Frame):
 
     def set_section(self, section: str) -> None:
         self.title_label.configure(text=f"{self.base_title} | {section}")
-

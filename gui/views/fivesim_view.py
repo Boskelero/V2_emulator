@@ -286,9 +286,9 @@ class FiveSimView(tk.Frame):
 
         actions_row = tk.Frame(parent, bg=APP_COLORS["panel"])
         actions_row.pack(fill="x", padx=10, pady=(10, 2))
-        self.save_button = ttk.Button(actions_row, text="Save", command=self._save)
+        self.save_button = ttk.Button(actions_row, text="Save", style="Primary.TButton", command=self._save)
         self.save_button.pack(side="left")
-        self.reload_button = ttk.Button(actions_row, text="Reload", command=self._reload_from_disk)
+        self.reload_button = ttk.Button(actions_row, text="Reload", style="Secondary.TButton", command=self._reload_from_disk)
         self.reload_button.pack(side="left", padx=(8, 0))
 
         tk.Label(
