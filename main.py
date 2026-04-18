@@ -13,7 +13,6 @@ from app.features.proxy.service import ProxyManager
 from app.adb.client import ADBClient
 from app.features.emulator.ldplayer import LDPlayerBackend
 
-
 def build_cli():
     load_env_file()
     config = load_config()
