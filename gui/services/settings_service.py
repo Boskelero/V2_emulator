@@ -104,4 +104,3 @@ class SettingsDataService:
             return f"file ({path.stat().st_size} bytes)"
         count = len([p for p in path.rglob("*") if p.is_file()])
         return f"{count} file(s)"
-

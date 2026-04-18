@@ -4,6 +4,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.core.config import (
+    DEFAULT_MAX_ATTEMPTS_PER_TARGET,
+    MAX_MAX_ATTEMPTS_PER_TARGET,
+    MIN_MAX_ATTEMPTS_PER_TARGET,
+)
 from gui.services.common import fmt_dt, parse_iso, project_path, read_json
 
 
@@ -89,11 +94,21 @@ class JobsDataService:
         derived_attempts = int(attempts_by_job.get(job_id) or 0)
         attempts_count = max(stored_attempts, derived_attempts)
         retries_count = max(0, attempts_count - completed_count - failed_count)
+        max_attempts_raw = payload.get("max_attempts", DEFAULT_MAX_ATTEMPTS_PER_TARGET)
+        try:
+            max_attempts = int(max_attempts_raw)
+        except Exception:
+            max_attempts = int(DEFAULT_MAX_ATTEMPTS_PER_TARGET)
+        if max_attempts < MIN_MAX_ATTEMPTS_PER_TARGET:
+            max_attempts = int(MIN_MAX_ATTEMPTS_PER_TARGET)
+        if max_attempts > MAX_MAX_ATTEMPTS_PER_TARGET:
+            max_attempts = int(MAX_MAX_ATTEMPTS_PER_TARGET)
 
         return {
             "job_id": job_id,
             "name": str(payload.get("name") or "unnamed"),
             "target_count": int(payload.get("target_count") or 0),
+            "max_attempts": max_attempts,
             "session_type": str(payload.get("session_type") or "both"),
             "completed_count": completed_count,
             "partial_count": int(payload.get("partial_count") or 0),

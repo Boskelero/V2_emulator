@@ -7,6 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from app.features.proxy.country_match import (
+    extract_proxy_country_code,
+    resolve_runtime_country_selection,
+)
 from app.features.fivesim.storage import load_current_account_record, update_account_record
 from app.features.my_telegram_local_browser.telegram_code_fetch import (
     fetch_mytelegram_login_code_candidates,
@@ -416,10 +420,43 @@ def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, st
     if not lines:
         return None, None, "http_proxy_list_empty"
 
-    selected = random.choice(lines)
-    proxy_config, parse_reason = _parse_http_proxy_line(selected, logger=logger)
-    if not proxy_config:
-        return None, selected, parse_reason or "http_proxy_load_failed"
+    selected_country, expected_code = resolve_runtime_country_selection()
+    if logger:
+        logger.info(
+            "runtime_country_selection selected_country=%s expected_code=%s",
+            selected_country or "-",
+            expected_code or "-",
+        )
+    if not expected_code:
+        if logger:
+            logger.warning("unmapped_fivesim_country selected_country=%s", selected_country or "-")
+        return None, None, "unmapped_fivesim_country"
+
+    matching_candidates: list[tuple[str, dict[str, str], str]] = []
+    for line in lines:
+        country_code = extract_proxy_country_code(line)
+        if country_code != expected_code:
+            continue
+        proxy_config, parse_reason = _parse_http_proxy_line(line, logger=None)
+        if not proxy_config:
+            if logger:
+                logger.debug("http_proxy_matching_line_invalid reason=%s line=%s", parse_reason or "unknown", line)
+            continue
+        matching_candidates.append((line, proxy_config, country_code))
+
+    if logger:
+        logger.info("http_matching_candidates count=%s", len(matching_candidates))
+    if not matching_candidates:
+        if logger:
+            logger.warning("no_matching_country_http_proxy")
+        return None, None, "no_matching_country_http_proxy"
+
+    selected, proxy_config, selected_country_code = random.choice(matching_candidates)
+    if logger:
+        host, port = _proxy_line_host_port(selected)
+        logger.info("http_proxy_selected host=%s port=%s", host, port)
+        logger.info("selected_http_proxy_country=%s", selected_country_code or "-")
+        logger.info("http_proxy_loaded_success")
     return proxy_config, selected, None
 
 

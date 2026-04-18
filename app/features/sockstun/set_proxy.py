@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import time
+from typing import Any
+
 from app.adb.client import ADBClient
 
 from app.features.sockstun.config import SockstunConfig, load_sockstun_config
+from app.features.proxy.country_match import (
+    extract_proxy_country_code,
+    resolve_runtime_country_selection,
+)
 from app.features.fivesim.storage import (
     load_current_account_record,
     update_current_account,
@@ -12,26 +18,96 @@ from app.features.fivesim.storage import (
 )
 
 
-def _load_first_proxy(path) -> str | None:
+def _set_proxy_return(
+    ok: bool,
+    proxy_line: str | None,
+    reason: str | None,
+    *,
+    return_reason: bool,
+):
+    if return_reason:
+        return ok, proxy_line, reason
+    return ok, proxy_line
+
+
+def _is_valid_socks_proxy_line(line: str) -> bool:
+    parts = [part.strip() for part in str(line or "").split(":")]
+    if len(parts) not in {2, 4}:
+        return False
+    host = parts[0]
+    port_raw = parts[1]
+    if not host:
+        return False
+    if not port_raw.isdigit():
+        return False
+    port = int(port_raw)
+    if port < 1 or port > 65535:
+        return False
+    if len(parts) == 4 and (not parts[2] or not parts[3]):
+        return False
+    return True
+
+
+def _load_country_aware_socks_proxy(path, *, logger=None) -> tuple[str | None, str | None]:
     if not path.exists():
-        return None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            return line
-    return None
+        return None, "no_proxies"
+
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not lines:
+        return None, "no_proxies"
+
+    selected_country, expected_code = resolve_runtime_country_selection()
+    if logger:
+        logger.info(
+            "runtime_country_selection selected_country=%s expected_code=%s",
+            selected_country or "-",
+            expected_code or "-",
+        )
+    if not expected_code:
+        if logger:
+            logger.warning("unmapped_fivesim_country selected_country=%s", selected_country or "-")
+        return None, "unmapped_fivesim_country"
+
+    matching: list[str] = []
+    for line in lines:
+        if not _is_valid_socks_proxy_line(line):
+            continue
+        if extract_proxy_country_code(line) == expected_code:
+            matching.append(line)
+
+    if logger:
+        logger.info("socks5_matching_candidates count=%s", len(matching))
+    if not matching:
+        if logger:
+            logger.warning("no_matching_country_socks5_proxy")
+        return None, "no_matching_country_socks5_proxy"
+
+    selected = matching[0]
+    if logger:
+        logger.info("selected_socks5_proxy_country=%s", extract_proxy_country_code(selected) or "-")
+    return selected, None
 
 
-def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None, logger=None) -> tuple[bool, str | None]:
-    """Grab first proxy from list, fill SocksTun proxy form, save."""
+def set_proxy(
+    serial: str,
+    adb: ADBClient,
+    config: SockstunConfig | None = None,
+    logger=None,
+    *,
+    return_reason: bool = False,
+) -> Any:
+    """Select country-matching SOCKS5 proxy from list, fill SocksTun proxy form, save."""
     if not serial:
         raise ValueError("ADB serial is required for rules tap")
 
     cfg = config or load_sockstun_config()
-    proxy_line = _load_first_proxy(cfg.proxy_list_path)
+    proxy_line, selection_reason = _load_country_aware_socks_proxy(cfg.proxy_list_path, logger=logger)
     if not proxy_line:
-        print(f"ERROR: No proxy found in {cfg.proxy_list_path}")
-        return False, None
+        if selection_reason == "no_proxies":
+            print(f"ERROR: No proxy found in {cfg.proxy_list_path}")
+        else:
+            print(f"ERROR: {selection_reason or 'proxy selection failed'}")
+        return _set_proxy_return(False, None, selection_reason, return_reason=return_reason)
     parts = proxy_line.split(":")
     host = parts[0] if len(parts) > 0 else ""
     port = parts[1] if len(parts) > 1 else ""
@@ -129,7 +205,7 @@ def set_proxy(serial: str, adb: ADBClient, config: SockstunConfig | None = None,
         logger.info("SocksTun Selected proxy: %s", proxy_line)
 
     print(f"SUCCESS: SocksTun proxy applied -> {host}:{port}")
-    return True, proxy_line
+    return _set_proxy_return(True, proxy_line, None, return_reason=return_reason)
 
 
 def persist_proxy_to_account(proxy_line: str, logger=None):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ class ProxyWriteResult:
 
 
 class ProxiesDataService:
+    COUNTRY_CODE_PATTERN = re.compile(r"static-([A-Za-z]{2})-ip-", re.IGNORECASE)
+
     def __init__(self):
         socks_path = self._resolve_socks_proxy_path()
         http_path = project_path("app/features/proxy/http-proxy-list.txt")
@@ -115,6 +118,7 @@ class ProxiesDataService:
                 if not line:
                     continue
                 valid, parsed, reason = self._parse_proxy_line(line, pool_key=pool_key)
+                country_code = self.extract_country_code(line)
                 rows.append(
                     {
                         "pool": pool_key,
@@ -127,6 +131,7 @@ class ProxiesDataService:
                         "username": parsed.get("username", "") if parsed else "",
                         "has_auth": self._has_auth(line, parsed),
                         "raw_line": line,
+                        "detected_country_code": country_code,
                         "note": "-" if valid else f"invalid: {reason or 'format not supported'}",
                         "status": "valid" if valid else "invalid",
                     }
@@ -312,3 +317,12 @@ class ProxiesDataService:
             return True
         parts = [part.strip() for part in str(line or "").split(":")]
         return len(parts) >= 4 and bool(parts[2]) and bool(parts[3])
+
+    def extract_country_code(self, raw_line: str) -> str:
+        text = str(raw_line or "").strip()
+        if not text:
+            return ""
+        match = self.COUNTRY_CODE_PATTERN.search(text)
+        if not match:
+            return ""
+        return str(match.group(1) or "").upper()

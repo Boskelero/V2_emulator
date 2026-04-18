@@ -5,6 +5,7 @@ from typing import Any
 
 from app.features.fivesim.config import load_fivesim_config
 from app.features.fivesim.service import FiveSimService
+from gui.services.fivesim_service import FiveSimDataService
 from gui.services.job_control_service import ALLOWED_SESSION_TYPES, JobControlService
 from gui.services.proxies_service import ProxiesDataService
 
@@ -21,6 +22,7 @@ class PreflightService:
     def __init__(self, job_control: JobControlService | None = None):
         self.job_control = job_control or JobControlService()
         self.proxies = ProxiesDataService()
+        self.fivesim = FiveSimDataService()
 
     def run(self, *, job_id: str | None = None) -> PreflightReport:
         blockers: list[str] = []
@@ -80,6 +82,25 @@ class PreflightService:
             except Exception as exc:
                 blockers.append(f"5sim connection failed: {exc}")
 
+        country_guard = self.fivesim.country_proxy_guard_report_from_config(
+            require_http=self._workflow_requires_http_proxy()
+        )
+        if country_guard.ready:
+            if country_guard.requires_http:
+                checks.append(
+                    "Country-proxy match OK: "
+                    f"{country_guard.selected_country} ({country_guard.expected_proxy_code}) "
+                    f"SOCKS5={country_guard.socks5_matches} HTTP={country_guard.http_matches}"
+                )
+            else:
+                checks.append(
+                    "Country-proxy match OK: "
+                    f"{country_guard.selected_country} ({country_guard.expected_proxy_code}) "
+                    f"SOCKS5={country_guard.socks5_matches}"
+                )
+        else:
+            blockers.extend(country_guard.blockers)
+
         ready = len(blockers) == 0
         return PreflightReport(
             ready=ready,
@@ -87,6 +108,10 @@ class PreflightService:
             warnings=warnings,
             checks=checks,
         )
+
+    def _workflow_requires_http_proxy(self) -> bool:
+        # Current cycle flow always executes proxied my.telegram browser phase.
+        return True
 
     def _count_valid_pool(self, pool_name: str) -> int:
         pool_key = str(pool_name or "").upper()

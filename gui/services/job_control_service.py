@@ -17,6 +17,7 @@ from app.features.proxy.service import ProxyManager
 from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.job_runner import JobRunner
+from gui.services.fivesim_service import FiveSimDataService
 
 
 ALLOWED_SESSION_TYPES = {"both", "pyrogram", "telethon"}
@@ -37,11 +38,12 @@ class JobControlService:
 
         self._logger = self._ensure_logger()
         self._job_service = JobService(self._logger.getChild("jobs"))
+        self._fivesim_data = FiveSimDataService()
         self._context_ready = False
         self._context_error: str | None = None
         self._job_runner: JobRunner | None = None
 
-    def create_job(self, *, name: str, target_count: int, session_type: str) -> JobControlResult:
+    def create_job(self, *, name: str, target_count: int, session_type: str, max_attempts: int = 6) -> JobControlResult:
         self._reload_jobs_from_disk()
         resolved_name = str(name or "").strip() or "unnamed"
         try:
@@ -50,6 +52,12 @@ class JobControlService:
             return JobControlResult(ok=False, message="Target count must be a number.")
         if target < 1:
             return JobControlResult(ok=False, message="Target count must be at least 1.")
+        try:
+            resolved_max_attempts = int(max_attempts)
+        except Exception:
+            return JobControlResult(ok=False, message="Max attempts must be a number.")
+        if resolved_max_attempts < 1 or resolved_max_attempts > 15:
+            return JobControlResult(ok=False, message="Max attempts must be between 1 and 15.")
 
         session = str(session_type or "").strip().lower() or "both"
         if session not in ALLOWED_SESSION_TYPES:
@@ -62,6 +70,7 @@ class JobControlService:
             resolved_name,
             target_count=target,
             session_type=session,
+            max_attempts=resolved_max_attempts,
             make_current=True,
         )
         return JobControlResult(
@@ -98,6 +107,12 @@ class JobControlService:
 
             if current.status == "running":
                 return JobControlResult(ok=False, message="A job is already running.")
+
+            country_guard = self._fivesim_data.country_proxy_guard_report_from_config(
+                require_http=self._workflow_requires_http_proxy()
+            )
+            if not country_guard.ready:
+                return JobControlResult(ok=False, message=country_guard.to_run_block_message())
 
             context_result = self._ensure_runner_context()
             if not context_result.ok:
@@ -215,6 +230,10 @@ class JobControlService:
             self._job_service._load_from_disk()  # type: ignore[attr-defined]
         except Exception:
             pass
+
+    def _workflow_requires_http_proxy(self) -> bool:
+        # Current workflow includes proxied my.telegram browser flow.
+        return True
 
     def _ensure_logger(self):
         logger = logging.getLogger("automation")

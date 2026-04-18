@@ -75,6 +75,10 @@ class FiveSimService:
             return None
         return payload.get("balance")
 
+    def get_countries(self):
+        """Return guest countries payload as provided by 5sim."""
+        return self._request("GET", "/v1/guest/countries", requires_auth=False)
+
     def get_number(
         self,
         *,

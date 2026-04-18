@@ -2,3 +2,5 @@ eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-717942030:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-513400828:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-252320437:5W6SknmcLM3C6Ps
 eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-823659345:5W6SknmcLM3C6Ps
+ca.proxy-jet.io:1010:251101qpwC4-static-US-ip-130700234:5W6SknmcLM3C6Ps
+ca.proxy-jet.io:1010:251101qpwC4-static-US-ip-853393914:5W6SknmcLM3C6Ps

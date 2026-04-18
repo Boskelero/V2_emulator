@@ -50,6 +50,7 @@ class JobRowVM:
     updated_at: str
     created_at: str = "-"
     is_current: bool = False
+    max_attempts: int = 6
 
 
 @dataclass(frozen=True)

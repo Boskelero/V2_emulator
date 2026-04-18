@@ -137,6 +137,7 @@ class RealDataProvider(GUIDataProvider):
                     updated_at=row["updated_at"],
                     created_at=row["created_at"],
                     is_current=bool(row.get("is_current")),
+                    max_attempts=int(row.get("max_attempts") or 6),
                 )
             )
         return out

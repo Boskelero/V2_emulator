@@ -51,7 +51,13 @@ class MainMenu:
         self.sockstun_ready = False
         self.sockstun_ip = None
 
-        self.cycle_runner = CycleRunner(job_service, device_manager, proxy_manager, logger, template_name)
+        self.cycle_runner = CycleRunner(
+            job_service,
+            device_manager,
+            proxy_manager,
+            logger,
+            template_name,
+        )
         self.job_runner = JobRunner(job_service=job_service, cycle_runner=self.cycle_runner, logger=logger.getChild("job_runner"))
         self.diagnostics = Diagnostics(device_manager, logger)
 

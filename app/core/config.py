@@ -16,6 +16,9 @@ except ModuleNotFoundError:  # pragma: no cover - fallback
 
 
 DEFAULT_CONFIG_PATH = Path("config/settings.toml")
+DEFAULT_MAX_ATTEMPTS_PER_TARGET = 6
+MIN_MAX_ATTEMPTS_PER_TARGET = 1
+MAX_MAX_ATTEMPTS_PER_TARGET = 15
 
 
 @dataclass(frozen=True)
@@ -39,10 +42,16 @@ class LDPlayerConfig:
 
 
 @dataclass(frozen=True)
+class WorkflowConfig:
+    max_attempts_per_target: int
+
+
+@dataclass(frozen=True)
 class AppConfig:
     logging: LoggingConfig
     adb: ADBConfig
     ldplayer: LDPlayerConfig
+    workflow: WorkflowConfig
     source_path: Path
 
 
@@ -66,6 +75,18 @@ def _env(key: str, default: Any) -> Any:
     return default if value is None or value == "" else value
 
 
+def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except Exception:
+        parsed = int(default)
+    if parsed < minimum:
+        return int(minimum)
+    if parsed > maximum:
+        return int(maximum)
+    return parsed
+
+
 def load_config(path: Path | None = None) -> AppConfig:
     """Load configuration from TOML plus environment overrides.
 
@@ -73,6 +94,7 @@ def load_config(path: Path | None = None) -> AppConfig:
       LOG_LEVEL, LOG_FILE, LOG_ROTATE_BYTES, LOG_BACKUPS
       ADB_PATH, ADB_DEFAULT_DEVICE
       LDPLAYER_CONSOLE, LDPLAYER_INSTANCE
+      WORKFLOW_MAX_ATTEMPTS_PER_TARGET
     """
     path = path or Path(os.getenv("APP_CONFIG_PATH", DEFAULT_CONFIG_PATH))
     data = _read_toml(path)
@@ -93,4 +115,22 @@ def load_config(path: Path | None = None) -> AppConfig:
             "LDPLAYER_INSTANCE", data["ldplayer"]["default_instance"]
         ),
     )
-    return AppConfig(logging=logging, adb=adb, ldplayer=ldplayer, source_path=path)
+    workflow_data = data.get("workflow") if isinstance(data.get("workflow"), dict) else {}
+    workflow = WorkflowConfig(
+        max_attempts_per_target=_clamp_int(
+            _env(
+                "WORKFLOW_MAX_ATTEMPTS_PER_TARGET",
+                workflow_data.get("max_attempts_per_target", DEFAULT_MAX_ATTEMPTS_PER_TARGET),
+            ),
+            default=DEFAULT_MAX_ATTEMPTS_PER_TARGET,
+            minimum=MIN_MAX_ATTEMPTS_PER_TARGET,
+            maximum=MAX_MAX_ATTEMPTS_PER_TARGET,
+        )
+    )
+    return AppConfig(
+        logging=logging,
+        adb=adb,
+        ldplayer=ldplayer,
+        workflow=workflow,
+        source_path=path,
+    )

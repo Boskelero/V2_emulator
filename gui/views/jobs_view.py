@@ -75,6 +75,7 @@ class JobsView(tk.Frame):
             TableColumnVM("job_id", "Job", 220),
             TableColumnVM("name", "Name", 180),
             TableColumnVM("target", "Target", 70, "center"),
+            TableColumnVM("max_attempts", "Max Attempts", 95, "center"),
             TableColumnVM("session_mode", "Session", 90, "center"),
             TableColumnVM("completed", "Completed", 85, "center"),
             TableColumnVM("partial", "Partial", 80, "center"),
@@ -152,6 +153,7 @@ class JobsView(tk.Frame):
                     "raw_job_id": raw_job_id,
                     "name": job.name,
                     "target": str(job.target),
+                    "max_attempts": str(job.max_attempts),
                     "session_mode": job.session_mode,
                     "completed": str(job.completed),
                     "partial": str(job.partial),
@@ -195,6 +197,7 @@ class JobsView(tk.Frame):
                     [
                         f"Active Job: {active.name}",
                         f"Target: {active.target_count}",
+                        f"Max Attempts: {int(getattr(active, 'max_attempts', 6) or 6)}",
                         f"Completed: {active.completed_count}",
                         f"Attempts: {attempts}",
                         f"Retries: {retries}",
@@ -244,6 +247,7 @@ class JobsView(tk.Frame):
             name=str(payload.get("name") or ""),
             target_count=int(payload.get("target_count") or 1),
             session_type=str(payload.get("session_type") or "both"),
+            max_attempts=int(payload.get("max_attempts") or 6),
         )
         if not result.ok:
             messagebox.showerror("Create Job", result.message)
@@ -413,7 +417,7 @@ class _CreateJobDialog(tk.Toplevel):
         self.result: dict[str, object] | None = None
         self._parent = parent
         self.title("Create Job")
-        self.geometry("420x260")
+        self.geometry("420x320")
         self.resizable(False, False)
         self.transient(parent.winfo_toplevel())
         self.grab_set()
@@ -422,6 +426,7 @@ class _CreateJobDialog(tk.Toplevel):
         self.name_var = tk.StringVar()
         self.target_var = tk.StringVar(value="1")
         self.session_var = tk.StringVar(value="both")
+        self.max_attempts_var = tk.StringVar(value="6")
 
         body = tk.Frame(self, bg=APP_COLORS["panel"], padx=14, pady=12)
         body.pack(fill="both", expand=True)
@@ -439,6 +444,21 @@ class _CreateJobDialog(tk.Toplevel):
             values=["both", "pyrogram", "telethon"],
         )
         self._build_form_field(form, "Session Type", self.session_combo)
+        self.max_attempts_entry = self._build_form_field(
+            form,
+            "Max Attempts",
+            ttk.Spinbox(form, from_=1, to=15, increment=1, textvariable=self.max_attempts_var, width=8),
+        )
+        tk.Label(
+            form,
+            text="How many total tries the system will make before stopping this target.",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            anchor="w",
+            justify="left",
+            font=(FONT_FAMILY, 8),
+            wraplength=360,
+        ).pack(fill="x", pady=(0, 2))
 
         footer = tk.Frame(body, bg=APP_COLORS["panel"])
         footer.pack(fill="x", pady=(12, 0))
@@ -457,6 +477,7 @@ class _CreateJobDialog(tk.Toplevel):
         name = self.name_var.get().strip()
         target_raw = self.target_var.get().strip()
         session = self.session_var.get().strip().lower()
+        max_attempts_raw = self.max_attempts_var.get().strip()
 
         if not name:
             messagebox.showerror("Create Job", "Name is required.", parent=self)
@@ -490,7 +511,27 @@ class _CreateJobDialog(tk.Toplevel):
             self.session_combo.focus_set()
             return
 
-        self.result = {"name": name, "target_count": target, "session_type": session}
+        if not max_attempts_raw:
+            messagebox.showerror("Create Job", "Max attempts is required.", parent=self)
+            self.max_attempts_entry.focus_set()
+            return
+        try:
+            max_attempts = int(max_attempts_raw)
+        except Exception:
+            messagebox.showerror("Create Job", "Max attempts must be a number.", parent=self)
+            self.max_attempts_entry.focus_set()
+            return
+        if max_attempts < 1 or max_attempts > 15:
+            messagebox.showerror("Create Job", "Max attempts must be between 1 and 15.", parent=self)
+            self.max_attempts_entry.focus_set()
+            return
+
+        self.result = {
+            "name": name,
+            "target_count": target,
+            "session_type": session,
+            "max_attempts": max_attempts,
+        }
         self.destroy()
 
     def _on_cancel(self) -> None:

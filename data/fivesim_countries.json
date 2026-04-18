@@ -1,0 +1,1073 @@
+[
+  {
+    "key": "afghanistan",
+    "title": "afghanistan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+93': 1}"
+  },
+  {
+    "key": "albania",
+    "title": "albania",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+355': 1}"
+  },
+  {
+    "key": "algeria",
+    "title": "algeria",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+213': 1}"
+  },
+  {
+    "key": "angola",
+    "title": "angola",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+244': 1}"
+  },
+  {
+    "key": "antiguaandbarbuda",
+    "title": "antiguaandbarbuda",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1268': 1}"
+  },
+  {
+    "key": "argentina",
+    "title": "argentina",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+54': 1}"
+  },
+  {
+    "key": "armenia",
+    "title": "armenia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+374': 1}"
+  },
+  {
+    "key": "aruba",
+    "title": "aruba",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+297': 1}"
+  },
+  {
+    "key": "australia",
+    "title": "australia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+61': 1}"
+  },
+  {
+    "key": "austria",
+    "title": "austria",
+    "iso_code": "",
+    "proxy_code": "AT",
+    "phone_prefix": "{'+43': 1}"
+  },
+  {
+    "key": "azerbaijan",
+    "title": "azerbaijan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+994': 1}"
+  },
+  {
+    "key": "bahamas",
+    "title": "bahamas",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "bahrain",
+    "title": "bahrain",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+973': 1}"
+  },
+  {
+    "key": "bangladesh",
+    "title": "bangladesh",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+880': 1}"
+  },
+  {
+    "key": "barbados",
+    "title": "barbados",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1246': 1}"
+  },
+  {
+    "key": "belgium",
+    "title": "belgium",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+32': 1}"
+  },
+  {
+    "key": "belize",
+    "title": "belize",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+501': 1}"
+  },
+  {
+    "key": "benin",
+    "title": "benin",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+229': 1}"
+  },
+  {
+    "key": "bhutane",
+    "title": "bhutane",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+975': 1}"
+  },
+  {
+    "key": "bih",
+    "title": "bih",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+387': 1}"
+  },
+  {
+    "key": "bolivia",
+    "title": "bolivia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+591': 1}"
+  },
+  {
+    "key": "botswana",
+    "title": "botswana",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+267': 1}"
+  },
+  {
+    "key": "brazil",
+    "title": "brazil",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+55': 1}"
+  },
+  {
+    "key": "bulgaria",
+    "title": "bulgaria",
+    "iso_code": "",
+    "proxy_code": "BG",
+    "phone_prefix": "{'+359': 1}"
+  },
+  {
+    "key": "burkinafaso",
+    "title": "burkinafaso",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+226': 1}"
+  },
+  {
+    "key": "burundi",
+    "title": "burundi",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+257': 1}"
+  },
+  {
+    "key": "cambodia",
+    "title": "cambodia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+855': 1}"
+  },
+  {
+    "key": "cameroon",
+    "title": "cameroon",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+237': 1}"
+  },
+  {
+    "key": "canada",
+    "title": "canada",
+    "iso_code": "",
+    "proxy_code": "CA",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "capeverde",
+    "title": "capeverde",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+238': 1}"
+  },
+  {
+    "key": "chad",
+    "title": "chad",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+235': 1}"
+  },
+  {
+    "key": "chile",
+    "title": "chile",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+56': 1}"
+  },
+  {
+    "key": "colombia",
+    "title": "colombia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+57': 1}"
+  },
+  {
+    "key": "comoros",
+    "title": "comoros",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+269': 1}"
+  },
+  {
+    "key": "congo",
+    "title": "congo",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+243': 1}"
+  },
+  {
+    "key": "costarica",
+    "title": "costarica",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+506': 1}"
+  },
+  {
+    "key": "croatia",
+    "title": "croatia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+385': 1}"
+  },
+  {
+    "key": "cyprus",
+    "title": "cyprus",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+357': 1}"
+  },
+  {
+    "key": "czech",
+    "title": "czech",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+420': 1}"
+  },
+  {
+    "key": "denmark",
+    "title": "denmark",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+45': 1}"
+  },
+  {
+    "key": "djibouti",
+    "title": "djibouti",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+253': 1}"
+  },
+  {
+    "key": "dominicana",
+    "title": "dominicana",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "easttimor",
+    "title": "easttimor",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+670': 1}"
+  },
+  {
+    "key": "ecuador",
+    "title": "ecuador",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+593': 1}"
+  },
+  {
+    "key": "egypt",
+    "title": "egypt",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+20': 1}"
+  },
+  {
+    "key": "england",
+    "title": "england",
+    "iso_code": "",
+    "proxy_code": "UK",
+    "phone_prefix": "{'+44': 1}"
+  },
+  {
+    "key": "equatorialguinea",
+    "title": "equatorialguinea",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+240': 1}"
+  },
+  {
+    "key": "estonia",
+    "title": "estonia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+372': 1}"
+  },
+  {
+    "key": "ethiopia",
+    "title": "ethiopia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+251': 1}"
+  },
+  {
+    "key": "finland",
+    "title": "finland",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+358': 1}"
+  },
+  {
+    "key": "france",
+    "title": "france",
+    "iso_code": "",
+    "proxy_code": "FR",
+    "phone_prefix": "{'+33': 1}"
+  },
+  {
+    "key": "frenchguiana",
+    "title": "frenchguiana",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+594': 1}"
+  },
+  {
+    "key": "gabon",
+    "title": "gabon",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+241': 1}"
+  },
+  {
+    "key": "gambia",
+    "title": "gambia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+220': 1}"
+  },
+  {
+    "key": "georgia",
+    "title": "georgia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+995': 1}"
+  },
+  {
+    "key": "germany",
+    "title": "germany",
+    "iso_code": "",
+    "proxy_code": "DE",
+    "phone_prefix": "{'+49': 1}"
+  },
+  {
+    "key": "ghana",
+    "title": "ghana",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+233': 1}"
+  },
+  {
+    "key": "greece",
+    "title": "greece",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+30': 1}"
+  },
+  {
+    "key": "guadeloupe",
+    "title": "guadeloupe",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+590': 1}"
+  },
+  {
+    "key": "guatemala",
+    "title": "guatemala",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+502': 1}"
+  },
+  {
+    "key": "guinea",
+    "title": "guinea",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+224': 1}"
+  },
+  {
+    "key": "guineabissau",
+    "title": "guineabissau",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+245': 1}"
+  },
+  {
+    "key": "guyana",
+    "title": "guyana",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+592': 1}"
+  },
+  {
+    "key": "haiti",
+    "title": "haiti",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+509': 1}"
+  },
+  {
+    "key": "honduras",
+    "title": "honduras",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+504': 1}"
+  },
+  {
+    "key": "hongkong",
+    "title": "hongkong",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+852': 1}"
+  },
+  {
+    "key": "hungary",
+    "title": "hungary",
+    "iso_code": "",
+    "proxy_code": "HU",
+    "phone_prefix": "{'+36': 1}"
+  },
+  {
+    "key": "india",
+    "title": "india",
+    "iso_code": "",
+    "proxy_code": "IN",
+    "phone_prefix": "{'+91': 1}"
+  },
+  {
+    "key": "indonesia",
+    "title": "indonesia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+62': 1}"
+  },
+  {
+    "key": "ireland",
+    "title": "ireland",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+353': 1}"
+  },
+  {
+    "key": "israel",
+    "title": "israel",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+972': 1}"
+  },
+  {
+    "key": "italy",
+    "title": "italy",
+    "iso_code": "",
+    "proxy_code": "IT",
+    "phone_prefix": "{'+39': 1}"
+  },
+  {
+    "key": "ivorycoast",
+    "title": "ivorycoast",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+225': 1}"
+  },
+  {
+    "key": "jamaica",
+    "title": "jamaica",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "jordan",
+    "title": "jordan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+962': 1}"
+  },
+  {
+    "key": "kazakhstan",
+    "title": "kazakhstan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+7': 1}"
+  },
+  {
+    "key": "kenya",
+    "title": "kenya",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+254': 1}"
+  },
+  {
+    "key": "kuwait",
+    "title": "kuwait",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+965': 1}"
+  },
+  {
+    "key": "kyrgyzstan",
+    "title": "kyrgyzstan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+996': 1}"
+  },
+  {
+    "key": "laos",
+    "title": "laos",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+856': 1}"
+  },
+  {
+    "key": "latvia",
+    "title": "latvia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+371': 1}"
+  },
+  {
+    "key": "lesotho",
+    "title": "lesotho",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+266': 1}"
+  },
+  {
+    "key": "liberia",
+    "title": "liberia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+231': 1}"
+  },
+  {
+    "key": "lithuania",
+    "title": "lithuania",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+370': 1}"
+  },
+  {
+    "key": "luxembourg",
+    "title": "luxembourg",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+352': 1}"
+  },
+  {
+    "key": "macau",
+    "title": "macau",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+853': 1}"
+  },
+  {
+    "key": "madagascar",
+    "title": "madagascar",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+261': 1}"
+  },
+  {
+    "key": "malawi",
+    "title": "malawi",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+265': 1}"
+  },
+  {
+    "key": "malaysia",
+    "title": "malaysia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+60': 1}"
+  },
+  {
+    "key": "maldives",
+    "title": "maldives",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+960': 1}"
+  },
+  {
+    "key": "mauritania",
+    "title": "mauritania",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+222': 1}"
+  },
+  {
+    "key": "mauritius",
+    "title": "mauritius",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+230': 1}"
+  },
+  {
+    "key": "mexico",
+    "title": "mexico",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+52': 1}"
+  },
+  {
+    "key": "moldova",
+    "title": "moldova",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+373': 1}"
+  },
+  {
+    "key": "mongolia",
+    "title": "mongolia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+976': 1}"
+  },
+  {
+    "key": "montenegro",
+    "title": "montenegro",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+382': 1}"
+  },
+  {
+    "key": "morocco",
+    "title": "morocco",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+212': 1}"
+  },
+  {
+    "key": "mozambique",
+    "title": "mozambique",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+258': 1}"
+  },
+  {
+    "key": "namibia",
+    "title": "namibia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+264': 1}"
+  },
+  {
+    "key": "nepal",
+    "title": "nepal",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+977': 1}"
+  },
+  {
+    "key": "netherlands",
+    "title": "netherlands",
+    "iso_code": "",
+    "proxy_code": "NL",
+    "phone_prefix": "{'+31': 1}"
+  },
+  {
+    "key": "newcaledonia",
+    "title": "newcaledonia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+687': 1}"
+  },
+  {
+    "key": "nicaragua",
+    "title": "nicaragua",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+505': 1}"
+  },
+  {
+    "key": "nigeria",
+    "title": "nigeria",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+234': 1}"
+  },
+  {
+    "key": "northmacedonia",
+    "title": "northmacedonia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+389': 1}"
+  },
+  {
+    "key": "norway",
+    "title": "norway",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+47': 1}"
+  },
+  {
+    "key": "oman",
+    "title": "oman",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+968': 1}"
+  },
+  {
+    "key": "pakistan",
+    "title": "pakistan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+92': 1}"
+  },
+  {
+    "key": "panama",
+    "title": "panama",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+507': 1}"
+  },
+  {
+    "key": "papuanewguinea",
+    "title": "papuanewguinea",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+675': 1}"
+  },
+  {
+    "key": "paraguay",
+    "title": "paraguay",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+595': 1}"
+  },
+  {
+    "key": "peru",
+    "title": "peru",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+51': 1}"
+  },
+  {
+    "key": "philippines",
+    "title": "philippines",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+63': 1}"
+  },
+  {
+    "key": "poland",
+    "title": "poland",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+48': 1}"
+  },
+  {
+    "key": "portugal",
+    "title": "portugal",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+351': 1}"
+  },
+  {
+    "key": "puertorico",
+    "title": "puertorico",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "reunion",
+    "title": "reunion",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+262': 1}"
+  },
+  {
+    "key": "romania",
+    "title": "romania",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+40': 1}"
+  },
+  {
+    "key": "rwanda",
+    "title": "rwanda",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+250': 1}"
+  },
+  {
+    "key": "saintkittsandnevis",
+    "title": "saintkittsandnevis",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1869': 1}"
+  },
+  {
+    "key": "saintlucia",
+    "title": "saintlucia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1758': 1}"
+  },
+  {
+    "key": "saintvincentandgrenadines",
+    "title": "saintvincentandgrenadines",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1784': 1}"
+  },
+  {
+    "key": "salvador",
+    "title": "salvador",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+503': 1}"
+  },
+  {
+    "key": "samoa",
+    "title": "samoa",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+685': 1}"
+  },
+  {
+    "key": "saudiarabia",
+    "title": "saudiarabia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+966': 1}"
+  },
+  {
+    "key": "senegal",
+    "title": "senegal",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+221': 1}"
+  },
+  {
+    "key": "serbia",
+    "title": "serbia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+381': 1}"
+  },
+  {
+    "key": "seychelles",
+    "title": "seychelles",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+248': 1}"
+  },
+  {
+    "key": "sierraleone",
+    "title": "sierraleone",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+232': 1}"
+  },
+  {
+    "key": "slovakia",
+    "title": "slovakia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+421': 1}"
+  },
+  {
+    "key": "slovenia",
+    "title": "slovenia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+386': 1}"
+  },
+  {
+    "key": "solomonislands",
+    "title": "solomonislands",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+677': 1}"
+  },
+  {
+    "key": "southafrica",
+    "title": "southafrica",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+27': 1}"
+  },
+  {
+    "key": "spain",
+    "title": "spain",
+    "iso_code": "",
+    "proxy_code": "ES",
+    "phone_prefix": "{'+34': 1}"
+  },
+  {
+    "key": "srilanka",
+    "title": "srilanka",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+94': 1}"
+  },
+  {
+    "key": "suriname",
+    "title": "suriname",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+597': 1}"
+  },
+  {
+    "key": "swaziland",
+    "title": "swaziland",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+268': 1}"
+  },
+  {
+    "key": "sweden",
+    "title": "sweden",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+46': 1}"
+  },
+  {
+    "key": "taiwan",
+    "title": "taiwan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+886': 1}"
+  },
+  {
+    "key": "tajikistan",
+    "title": "tajikistan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+992': 1}"
+  },
+  {
+    "key": "tanzania",
+    "title": "tanzania",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+255': 1}"
+  },
+  {
+    "key": "thailand",
+    "title": "thailand",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+66': 1}"
+  },
+  {
+    "key": "tit",
+    "title": "tit",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "togo",
+    "title": "togo",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+228': 1}"
+  },
+  {
+    "key": "tunisia",
+    "title": "tunisia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+216': 1}"
+  },
+  {
+    "key": "turkmenistan",
+    "title": "turkmenistan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+993': 1}"
+  },
+  {
+    "key": "uganda",
+    "title": "uganda",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+256': 1}"
+  },
+  {
+    "key": "uruguay",
+    "title": "uruguay",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+598': 1}"
+  },
+  {
+    "key": "usa",
+    "title": "usa",
+    "iso_code": "",
+    "proxy_code": "US",
+    "phone_prefix": "{'+1': 1}"
+  },
+  {
+    "key": "uzbekistan",
+    "title": "uzbekistan",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+998': 1}"
+  },
+  {
+    "key": "venezuela",
+    "title": "venezuela",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+58': 1}"
+  },
+  {
+    "key": "vietnam",
+    "title": "vietnam",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+84': 1}"
+  },
+  {
+    "key": "zambia",
+    "title": "zambia",
+    "iso_code": "",
+    "proxy_code": "",
+    "phone_prefix": "{'+260': 1}"
+  }
+]

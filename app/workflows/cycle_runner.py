@@ -24,6 +24,11 @@ from app.features.my_telegram_local_browser.controller import (
     run_proxied_mytelegram_full_flow,
 )
 from app.features.session.controller import build_session
+from app.core.config import (
+    DEFAULT_MAX_ATTEMPTS_PER_TARGET,
+    MAX_MAX_ATTEMPTS_PER_TARGET,
+    MIN_MAX_ATTEMPTS_PER_TARGET,
+)
 
 MYTG_DEBUG_FALLBACK_REASONS = {
     "app_title_field_missing",
@@ -95,12 +100,24 @@ INSTALL_POPUP_RUNTIME_POISON_REASONS = {
 class CycleRunner:
     """Coordinates the full Telegram onboarding workflow with retries and one hard reset."""
 
-    def __init__(self, job_service, device_manager, proxy_manager, logger, template_name: str):
+    def __init__(
+        self,
+        job_service,
+        device_manager,
+        proxy_manager,
+        logger,
+        template_name: str,
+        max_attempts_per_target: int = DEFAULT_MAX_ATTEMPTS_PER_TARGET,
+    ):
         self.job_service = job_service
         self.device_manager = device_manager
         self.proxy_manager = proxy_manager
         self.logger = logger
         self.template_name = template_name or "LDPlayer_template"
+        self.default_max_attempts_per_target = self._normalize_max_attempts_per_target(max_attempts_per_target)
+
+    def set_max_attempts_per_target(self, value: int) -> None:
+        self.default_max_attempts_per_target = self._normalize_max_attempts_per_target(value)
 
     # Public --------------------------------------------------------------
     def run_once(self) -> CycleResult:
@@ -121,13 +138,40 @@ class CycleRunner:
         attempts = 0
         failures = 0
         hard_reset_used = False
+        max_attempts_per_target = self._resolve_job_max_attempts_per_target()
         hard_reset_threshold = 3
-        post_reset_failure_limit = 3
+        post_reset_failure_limit = max(1, max_attempts_per_target - hard_reset_threshold)
         runtime_name = None
         serial = None
         last_proxy_line = None
+        self.logger.info(
+            "cycle_attempt_policy max_attempts_per_target=%s hard_reset_threshold=%s post_reset_failure_limit=%s",
+            max_attempts_per_target,
+            hard_reset_threshold,
+            post_reset_failure_limit,
+        )
 
         while True:
+            if attempts >= max_attempts_per_target:
+                self.logger.warning(
+                    "max_attempts_per_target_reached attempts=%s cap=%s failures=%s hard_reset_used=%s",
+                    attempts,
+                    max_attempts_per_target,
+                    failures,
+                    hard_reset_used,
+                )
+                result = CycleResult(
+                    status="failed",
+                    reason="retries_exhausted_after_hard_reset",
+                    attempts=attempts,
+                    failures=failures,
+                    hard_reset_used=hard_reset_used,
+                    runtime_instance=runtime_name,
+                    serial=serial,
+                    stop_reason="retries_exhausted_after_hard_reset",
+                )
+                self._record_cycle_outcome(result)
+                return result
             attempts += 1
 
             # 1) Ensure runtime exists by cloning template (only when we don't have a current runtime)
@@ -375,6 +419,32 @@ class CycleRunner:
             # Retry loop (keep current runtime; lower layers already cleaned apps/proxy line)
             self.logger.info("Retrying workflow (failure_count=%s, hard_reset_used=%s)", failures, hard_reset_used)
 
+    def _normalize_max_attempts_per_target(self, value: int) -> int:
+        try:
+            parsed = int(value)
+        except Exception:
+            parsed = int(DEFAULT_MAX_ATTEMPTS_PER_TARGET)
+        if parsed < MIN_MAX_ATTEMPTS_PER_TARGET:
+            return int(MIN_MAX_ATTEMPTS_PER_TARGET)
+        if parsed > MAX_MAX_ATTEMPTS_PER_TARGET:
+            return int(MAX_MAX_ATTEMPTS_PER_TARGET)
+        return parsed
+
+    def _resolve_job_max_attempts_per_target(self) -> int:
+        default_value = self._normalize_max_attempts_per_target(self.default_max_attempts_per_target)
+        job = self.job_service.get_current_job() if hasattr(self.job_service, "get_current_job") else None
+        if not job:
+            self.logger.info("cycle_attempt_policy_source=default max_attempts_per_target=%s", default_value)
+            return default_value
+        raw_value = getattr(job, "max_attempts", default_value)
+        resolved = self._normalize_max_attempts_per_target(raw_value)
+        self.logger.info(
+            "cycle_attempt_policy_source=job job_id=%s max_attempts_per_target=%s",
+            str(getattr(job, "id", "") or "-"),
+            resolved,
+        )
+        return resolved
+
     # Internal helpers ----------------------------------------------------
     def _ensure_runtime(self, backend) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
         ok, info = backend.hard_reset_instance(
@@ -427,17 +497,16 @@ class CycleRunner:
 
         proxy_line_used: Optional[str] = None
 
-        # Load first proxy line
-        def _first_proxy() -> Optional[str]:
+        # Check whether proxy file has at least one non-empty line.
+        def _has_any_proxy() -> bool:
             if not proxy_list_path.exists():
-                return None
+                return False
             for line in proxy_list_path.read_text(encoding="utf-8").splitlines():
                 if line.strip():
-                    return line.strip()
-            return None
+                    return True
+            return False
 
-        proxy_line_used = _first_proxy()
-        if not proxy_line_used:
+        if not _has_any_proxy():
             return False, "no_proxies", None
 
         final_reason = "proxy_failed"
@@ -446,15 +515,26 @@ class CycleRunner:
         last_host_ip = None
 
         for attempt in (1, 2):
+            proxy_select_reason = None
             try:
-                proxy_ok, proxy_line = set_sockstun_proxy(
-                    serial=serial, adb=backend.adb, config=sockstun_cfg, logger=sock_logger
+                proxy_ok, proxy_line, proxy_select_reason = set_sockstun_proxy(
+                    serial=serial,
+                    adb=backend.adb,
+                    config=sockstun_cfg,
+                    logger=sock_logger,
+                    return_reason=True,
                 )
                 if proxy_line:
                     proxy_line_used = proxy_line
             except Exception as exc:
                 sock_logger.error("Proxy set failed (attempt %s): %s", attempt, exc)
                 proxy_ok = False
+            if (not proxy_ok) and proxy_select_reason in {
+                "unmapped_fivesim_country",
+                "no_matching_country_socks5_proxy",
+            }:
+                sock_logger.warning("%s", proxy_select_reason)
+                return False, proxy_select_reason, None
             if proxy_ok:
                 sock_logger.info(
                     "Proxy set ok (attempt=%s) proxy_line=%s. Running verification gate...",
@@ -501,7 +581,7 @@ class CycleRunner:
                         return True, None, proxy_line_used
                     final_reason = "proxy_failed"
             else:
-                final_reason = "proxy_failed"
+                final_reason = proxy_select_reason or "proxy_failed"
 
             if attempt == 1:
                 sock_logger.info(

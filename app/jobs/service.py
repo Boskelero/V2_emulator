@@ -26,9 +26,19 @@ class JobService:
         *,
         target_count: int = 1,
         session_type: str = "both",
+        max_attempts: int = 6,
         make_current: bool = True,
     ) -> Job:
-        job = Job(name=name, target_count=target_count, session_type=session_type)
+        try:
+            resolved_max_attempts = int(max_attempts)
+        except Exception:
+            resolved_max_attempts = 6
+        job = Job(
+            name=name,
+            target_count=target_count,
+            session_type=session_type,
+            max_attempts=max(1, min(resolved_max_attempts, 15)),
+        )
         self.jobs[job.id] = job
         self._save_jobs()
         if make_current:
@@ -165,6 +175,7 @@ def _job_to_dict(job: Job) -> Dict[str, Any]:
         "name": job.name,
         "target_count": job.target_count,
         "session_type": job.session_type,
+        "max_attempts": int(getattr(job, "max_attempts", 6) or 6),
         "completed_count": job.completed_count,
         "partial_count": job.partial_count,
         "failed_count": job.failed_count,

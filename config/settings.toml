@@ -11,3 +11,6 @@ default_device = ""           # set to serial to pin, else leave blank
 [ldplayer]
 console_path = "C:/LDPlayer/LDPlayer9/ldconsole.exe"
 default_instance = "ldplayer1"
+
+[workflow]
+max_attempts_per_target = 6
