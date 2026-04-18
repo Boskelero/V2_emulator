@@ -132,6 +132,10 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
     dump_failures = 0
     dump_timeout_failures = 0
     saw_blocking_marker = False
+    didnt_get_first_seen_at: float | None = None
+    didnt_get_hits = 0
+    didnt_get_confirm_hits = 3
+    didnt_get_grace_seconds = 8.0
     time.sleep(warmup)
     started_at = time.time()
     end = time.time() + timeout
@@ -212,22 +216,19 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
             if _match_any(xml, phone_invalid_keys):
                 saw_blocking_marker = True
 
-            matched_didnt_get = _match_any(xml, didnt_get_code_keys)
-            if matched_didnt_get:
-                saw_blocking_marker = True
-                _fail_and_move(
-                    phone_key,
-                    "didnt_get_code",
-                    adb=adb,
-                    serial=serial,
-                    logger=logger,
-                    uninstall=True,
-                )
-                if logger:
-                    logger.info("classified_next_page=didnt_get_code via %s", matched_didnt_get)
-                return False, "didnt_get_code"
-
             matched_req = _match_any(xml, sms_request_keys)
+            matched_code = _match_any(xml, sms_success_keys)
+            matched_didnt_get = _match_any(xml, didnt_get_code_keys)
+
+            if matched_didnt_get and (matched_req or matched_code):
+                if logger:
+                    logger.info(
+                        "didnt_get_code_suppressed_due_to_positive_marker positive=%s",
+                        matched_code or matched_req,
+                    )
+                didnt_get_first_seen_at = None
+                didnt_get_hits = 0
+
             if matched_req and not sms_request_tapped:
                 if logger:
                     logger.info("classified_next_page=sms_request via %s", matched_req)
@@ -254,7 +255,6 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 # Move immediately to dedicated 5sim polling + code insertion phase.
                 return True, "sms_request"
 
-            matched_code = _match_any(xml, sms_success_keys)
             if matched_code:
                 update_account_record(
                     phone_key,
@@ -267,6 +267,52 @@ def wait_for_code_screen(adb: ADBClient, serial: str | None, phone_key: str, log
                 if logger:
                     logger.info("classified_next_page=code_waiting via %s", matched_code)
                 return True, "code_waiting"
+
+            if matched_didnt_get:
+                now = time.time()
+                if didnt_get_first_seen_at is None:
+                    didnt_get_first_seen_at = now
+                    didnt_get_hits = 1
+                    if logger:
+                        logger.info("didnt_get_code_seen_once_waiting_recheck marker=%s", matched_didnt_get)
+                    time.sleep(min(current_interval, 1.0))
+                    continue
+
+                didnt_get_hits += 1
+                didnt_get_elapsed = now - didnt_get_first_seen_at
+                if logger:
+                    logger.info(
+                        "didnt_get_code_recheck_attempt=%s elapsed=%.1fs marker=%s",
+                        didnt_get_hits,
+                        didnt_get_elapsed,
+                        matched_didnt_get,
+                    )
+
+                if didnt_get_hits < didnt_get_confirm_hits or didnt_get_elapsed < didnt_get_grace_seconds:
+                    time.sleep(min(current_interval, 1.0))
+                    continue
+
+                saw_blocking_marker = True
+                _fail_and_move(
+                    phone_key,
+                    "didnt_get_code",
+                    adb=adb,
+                    serial=serial,
+                    logger=logger,
+                    uninstall=True,
+                )
+                if logger:
+                    logger.info(
+                        "didnt_get_code_confirmed_after_grace_window attempts=%s elapsed=%.1fs marker=%s",
+                        didnt_get_hits,
+                        didnt_get_elapsed,
+                        matched_didnt_get,
+                    )
+                    logger.info("classified_next_page=didnt_get_code via %s", matched_didnt_get)
+                return False, "didnt_get_code"
+            else:
+                didnt_get_first_seen_at = None
+                didnt_get_hits = 0
 
         except Exception as exc:
             if logger:
