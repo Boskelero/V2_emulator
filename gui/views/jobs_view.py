@@ -23,19 +23,20 @@ class JobsView(tk.Frame):
 
         self.selected_job_id: str | None = None
         self._auto_refresh_id: str | None = None
+        self._rows_by_job_id: dict[str, dict[str, str]] = {}
 
         ActionBar(
             self,
             title="Jobs",
             note="Create and run one real job at a time. GUI wraps existing job/workflow services.",
-            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Pause Job", "Preflight", "Copy Job ID"],
+            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Pause Job", "Delete Job", "Copy Job ID"],
             action_map={
                 "Refresh": self.refresh,
                 "Create Job": self._create_job,
                 "Set Active": self._set_active_job,
                 "Run Job": self._run_job,
                 "Pause Job": self._pause_job,
-                "Preflight": self._show_preflight,
+                "Delete Job": self._delete_job,
                 "Copy Job ID": self._copy_selected_job_id,
             },
             enabled=True,
@@ -57,6 +58,7 @@ class JobsView(tk.Frame):
             fg=APP_COLORS["text"],
             font=(FONT_FAMILY, 10, "bold"),
             anchor="w",
+            justify="left",
         )
         self.current_job_text.pack(fill="x")
         self.current_status_text = tk.Label(
@@ -77,6 +79,8 @@ class JobsView(tk.Frame):
             TableColumnVM("completed", "Completed", 85, "center"),
             TableColumnVM("partial", "Partial", 80, "center"),
             TableColumnVM("failed", "Failed", 80, "center"),
+            TableColumnVM("attempts", "Attempts", 80, "center"),
+            TableColumnVM("retries", "Retries", 80, "center"),
             TableColumnVM("status", "Status", 100, "center"),
             TableColumnVM("stop_reason", "Stop Reason", 140),
             TableColumnVM("updated_at", "Updated", 170),
@@ -140,6 +144,8 @@ class JobsView(tk.Frame):
             raw_job_id = str(job.job_id or "").replace(" *", "").strip()
             if job.is_current:
                 current_id = raw_job_id
+            status_display = self._friendly_status(job.status, job.stop_reason)
+            stop_reason_display = self._friendly_stop_reason(job.stop_reason)
             rows.append(
                 {
                     "job_id": job.job_id,
@@ -150,11 +156,16 @@ class JobsView(tk.Frame):
                     "completed": str(job.completed),
                     "partial": str(job.partial),
                     "failed": str(job.failed),
-                    "status": job.status,
-                    "stop_reason": job.stop_reason,
+                    "attempts": str(job.attempts),
+                    "retries": str(job.retries),
+                    "status": status_display,
+                    "stop_reason": stop_reason_display,
+                    "raw_status": job.status,
+                    "raw_stop_reason": job.stop_reason,
                     "updated_at": job.updated_at,
                 }
             )
+        self._rows_by_job_id = {str(row.get("raw_job_id") or ""): row for row in rows}
         self.table.set_rows(rows)
 
         if not self.selected_job_id and current_id:
@@ -172,23 +183,33 @@ class JobsView(tk.Frame):
     def _refresh_current_details(self) -> None:
         active = self.job_control.active_job()
         if not active:
-            self.current_job_text.configure(text="Active job: -")
+            self.current_job_text.configure(text="Active Job: -")
         else:
+            active_id = str(active.id)
+            active_row = self._rows_by_job_id.get(active_id, {})
+            attempts = str(active_row.get("attempts") or "0")
+            retries = str(active_row.get("retries") or "0")
+            display_status = self._friendly_status(active.status, active.stop_reason)
             self.current_job_text.configure(
-                text=(
-                    f"Active job: {active.id} | {active.name} | target={active.target_count} | "
-                    f"session={active.session_type} | completed={active.completed_count} | "
-                    f"partial={active.partial_count} | failed={active.failed_count} | status={active.status}"
+                text="\n".join(
+                    [
+                        f"Active Job: {active.name}",
+                        f"Target: {active.target_count}",
+                        f"Completed: {active.completed_count}",
+                        f"Attempts: {attempts}",
+                        f"Retries: {retries}",
+                        f"Status: {display_status}",
+                    ]
                 )
             )
 
         if self.job_control.is_running():
-            status_text = "Runner: running"
+            status_text = "Runner: Running"
         else:
-            status_text = "Runner: idle"
+            status_text = "Runner: Idle"
         last_error = self.job_control.last_run_error()
         if last_error:
-            status_text = f"{status_text} | last error: {last_error}"
+            status_text = f"{status_text} | Last error: {last_error}"
         self.current_status_text.configure(text=status_text)
 
     def _refresh_log_view(self) -> None:
@@ -274,10 +295,26 @@ class JobsView(tk.Frame):
         self.refresh()
         messagebox.showinfo("Pause Job", result.message)
 
-    def _show_preflight(self) -> None:
-        selected_job_id = self._selected_or_active_job_id()
-        report = self.preflight_service.run(job_id=selected_job_id)
-        self._show_preflight_report(report, title="Preflight Result")
+    def _delete_job(self) -> None:
+        row = self.table.get_selected_row()
+        if not row:
+            messagebox.showwarning("Delete Job", "Select a job first.")
+            return
+        job_id = str(row.get("raw_job_id") or "").strip()
+        if not job_id:
+            messagebox.showerror("Delete Job", "Unable to resolve selected job ID.")
+            return
+        should_delete = messagebox.askyesno("Delete Job", "Delete selected job?")
+        if not should_delete:
+            return
+        result = self.job_control.delete_job(job_id)
+        if not result.ok:
+            messagebox.showerror("Delete Job", result.message)
+            return
+        if self.selected_job_id == job_id:
+            self.selected_job_id = None
+        self.refresh()
+        messagebox.showinfo("Delete Job", result.message)
 
     def _show_preflight_report(self, report, *, title: str) -> None:
         lines: list[str] = []
@@ -335,6 +372,39 @@ class JobsView(tk.Frame):
             except Exception:
                 pass
             self._auto_refresh_id = None
+
+    def _friendly_status(self, status: str, stop_reason: str) -> str:
+        token = str(status or "").strip().lower()
+        if token == "running":
+            return "Running"
+        if token == "done":
+            return "Completed"
+        if token == "paused":
+            return "Paused"
+        if token == "pending":
+            return "Pending"
+        if token == "stopped":
+            reason_label = self._friendly_stop_reason(stop_reason)
+            if reason_label and reason_label != "-":
+                return f"Stopped ({reason_label})"
+            return "Stopped"
+        return token.replace("_", " ").title() if token else "-"
+
+    def _friendly_stop_reason(self, stop_reason: str) -> str:
+        token = str(stop_reason or "").strip().lower()
+        if not token or token == "-":
+            return "-"
+        stop_reason_map = {
+            "target_reached": "Target reached",
+            "no_number": "No numbers available",
+            "no_balance": "No balance",
+            "no_proxies": "No proxies available",
+            "manual": "Manual stop",
+            "manual_gui": "Manual stop",
+            "retries_exhausted_after_hard_reset": "Retries exhausted",
+            "no_ldplayer_backend": "Runtime unavailable",
+        }
+        return stop_reason_map.get(token, token.replace("_", " "))
 
 
 class _CreateJobDialog(tk.Toplevel):

@@ -130,6 +130,8 @@ class RealDataProvider(GUIDataProvider):
                     completed=row["completed_count"],
                     partial=row["partial_count"],
                     failed=row["failed_count"],
+                    attempts=row["attempts_count"],
+                    retries=row["retries_count"],
                     status=row["status"],
                     stop_reason=row["stop_reason"],
                     updated_at=row["updated_at"],

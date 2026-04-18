@@ -120,6 +120,26 @@ class JobControlService:
         self._job_service.update_job(job.id, status="paused", stop_reason="manual_gui")
         return JobControlResult(ok=True, message="Pause signal sent.")
 
+    def delete_job(self, job_id: str) -> JobControlResult:
+        self._reload_jobs_from_disk()
+        job_id = str(job_id or "").strip()
+        if not job_id:
+            return JobControlResult(ok=False, message="Job ID is required.")
+
+        job = self._job_service.get(job_id)
+        if not job:
+            return JobControlResult(ok=False, message="Selected job was not found.")
+
+        if str(job.status or "").lower() == "running" or (
+            self._is_thread_running() and self._job_service.current_job_id == job_id
+        ):
+            return JobControlResult(ok=False, message="Cannot delete a running job.")
+
+        if not self._job_service.delete_job(job_id):
+            return JobControlResult(ok=False, message="Failed to delete selected job.")
+
+        return JobControlResult(ok=True, message=f"Deleted job {job_id}.")
+
     def is_running(self) -> bool:
         return self._is_thread_running() or self.any_running_job_on_disk()
 

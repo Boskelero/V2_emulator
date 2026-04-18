@@ -54,6 +54,18 @@ class JobService:
         self.logger.info("Updated job %s with %s", job_id, fields)
         return job
 
+    def delete_job(self, job_id: str) -> bool:
+        job_id = str(job_id or "").strip()
+        if not job_id or job_id not in self.jobs:
+            return False
+        del self.jobs[job_id]
+        if self.current_job_id == job_id:
+            self.current_job_id = None
+            self._clear_current_pointer()
+        self._save_jobs()
+        self.logger.info("Deleted job %s", job_id)
+        return True
+
     # Current job pointer ------------------------------------------------
     def set_current_job(self, job_id: str) -> bool:
         if job_id not in self.jobs:
@@ -104,6 +116,15 @@ class JobService:
     def _write_current_pointer(self, job_id: str) -> None:
         CURRENT_JOB_PATH.parent.mkdir(parents=True, exist_ok=True)
         CURRENT_JOB_PATH.write_text(json.dumps({"job_id": job_id}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _clear_current_pointer(self) -> None:
+        try:
+            CURRENT_JOB_PATH.unlink(missing_ok=True)
+        except TypeError:
+            if CURRENT_JOB_PATH.exists():
+                CURRENT_JOB_PATH.unlink()
+        except Exception:
+            pass
 
 
 # Helpers accessible to other modules ----------------------------------------

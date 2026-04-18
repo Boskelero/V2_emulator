@@ -43,6 +43,8 @@ class JobRowVM:
     completed: int
     partial: int
     failed: int
+    attempts: int
+    retries: int
     status: str
     stop_reason: str
     updated_at: str
