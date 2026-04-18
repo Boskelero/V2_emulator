@@ -1,4 +1,1 @@
-eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-544119293:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-815163779:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-678111002:5W6SknmcLM3C6Ps
-eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-233765704:5W6SknmcLM3C6Ps
+eu.proxy-jet.io:1010:251101qpwC4-static-UK-ip-287193650:5W6SknmcLM3C6Ps

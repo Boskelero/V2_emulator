@@ -18,6 +18,7 @@ FIXED_CHAT_OPEN_TAP_XY = (500, 490)
 FIXED_CHAT_OPEN_WAIT_SECONDS = 3.5
 FIXED_MESSAGE_LONG_PRESS_XY = (550, 1400)
 FIXED_COPY_TAP_XY = (675, 155)
+POPUP_COPY_TAP_XY = (430, 1230)
 CHAT_MATCH_TERMS = (
     "telegram",
     "service notifications",
@@ -232,11 +233,11 @@ def fetch_telegram_login_code_for_telethon(
             return None, long_press_reason or reason or "telegram_code_message_not_found"
 
     time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
-    _tap_copy_button(adb=adb, serial=serial, logger=logger, coords=FIXED_COPY_TAP_XY, fixed=True)
-    code, copy_reason = _extract_code_from_clipboard_with_retries(
+    code, copy_reason = _copy_code_after_long_press_with_state_retry(
         adb=adb,
         serial=serial,
         logger=logger,
+        use_retry_reader=True,
         max_attempts=3,
         min_wait=0.8,
         max_wait=1.2,
@@ -321,11 +322,12 @@ def _try_extract_code_via_selector_path(*, adb, serial: str, logger=None, attemp
     if not long_press_ok:
         return None, long_press_reason or "telegram_code_message_not_found"
     time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
-
-    _tap_copy_button(adb=adb, serial=serial, logger=logger)
-    time.sleep(WAIT_AFTER_COPY_TAP_SECONDS)
-
-    return _extract_code_from_clipboard(adb=adb, serial=serial, logger=logger)
+    return _copy_code_after_long_press_with_state_retry(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        use_retry_reader=False,
+    )
 
 
 def _try_extract_code_via_fixed_path(
@@ -409,12 +411,11 @@ def _try_extract_code_via_fixed_path(
     if not long_press_ok:
         return None, long_press_reason or "telegram_code_message_not_found"
     time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
-
-    _tap_copy_button(adb=adb, serial=serial, logger=logger, coords=FIXED_COPY_TAP_XY, fixed=True)
-    return _extract_code_from_clipboard_with_retries(
+    return _copy_code_after_long_press_with_state_retry(
         adb=adb,
         serial=serial,
         logger=logger,
+        use_retry_reader=True,
         max_attempts=3,
         min_wait=0.8,
         max_wait=1.2,
@@ -721,6 +722,147 @@ def _long_press_code_message(*, adb, serial: str, logger=None) -> tuple[bool, Op
             _preview(payload),
         )
     return True, None
+
+
+def _copy_code_after_long_press_with_state_retry(
+    *,
+    adb,
+    serial: str,
+    logger=None,
+    use_retry_reader: bool,
+    max_attempts: int = 3,
+    min_wait: float = 0.8,
+    max_wait: float = 1.2,
+    log_attempts: bool = False,
+) -> tuple[Optional[str], Optional[str]]:
+    detected_state = _detect_post_long_press_copy_state(adb=adb, serial=serial, logger=logger)
+    primary_path = "popup" if detected_state == "popup" else "topbar"
+    code, reason = _copy_code_via_path(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        path=primary_path,
+        use_retry_reader=use_retry_reader,
+        max_attempts=max_attempts,
+        min_wait=min_wait,
+        max_wait=max_wait,
+        log_attempts=log_attempts,
+    )
+    if code:
+        return code, None
+    if (reason or "").strip() != "clipboard_empty":
+        return None, reason
+
+    if logger:
+        logger.info("session_code_flow_clipboard_retry_alternate_path")
+
+    retry_long_press_ok, retry_long_press_reason = _long_press_code_message_fixed(adb=adb, serial=serial, logger=logger)
+    if not retry_long_press_ok:
+        retry_long_press_ok, retry_long_press_reason = _long_press_code_message(adb=adb, serial=serial, logger=logger)
+    if not retry_long_press_ok:
+        return None, retry_long_press_reason or "telegram_code_message_not_found"
+    time.sleep(WAIT_AFTER_LONG_PRESS_SECONDS)
+
+    retry_detected_state = _detect_post_long_press_copy_state(adb=adb, serial=serial, logger=logger)
+    alternate_path = "popup" if primary_path == "topbar" else "topbar"
+    if retry_detected_state in {"topbar", "popup"} and retry_detected_state != primary_path:
+        alternate_path = retry_detected_state
+    return _copy_code_via_path(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        path=alternate_path,
+        use_retry_reader=use_retry_reader,
+        max_attempts=max_attempts,
+        min_wait=min_wait,
+        max_wait=max_wait,
+        log_attempts=log_attempts,
+    )
+
+
+def _copy_code_via_path(
+    *,
+    adb,
+    serial: str,
+    logger=None,
+    path: str,
+    use_retry_reader: bool,
+    max_attempts: int,
+    min_wait: float,
+    max_wait: float,
+    log_attempts: bool,
+) -> tuple[Optional[str], Optional[str]]:
+    copy_path = "popup" if str(path).strip().lower() == "popup" else "topbar"
+    if logger:
+        logger.info("session_code_flow_copy_path=%s", copy_path)
+    coords = POPUP_COPY_TAP_XY if copy_path == "popup" else FIXED_COPY_TAP_XY
+    _tap_copy_button(adb=adb, serial=serial, logger=logger, coords=coords, fixed=True)
+    time.sleep(WAIT_AFTER_COPY_TAP_SECONDS)
+    if use_retry_reader:
+        return _extract_code_from_clipboard_with_retries(
+            adb=adb,
+            serial=serial,
+            logger=logger,
+            max_attempts=max_attempts,
+            min_wait=min_wait,
+            max_wait=max_wait,
+            log_attempts=log_attempts,
+        )
+    return _extract_code_from_clipboard(adb=adb, serial=serial, logger=logger)
+
+
+def _detect_post_long_press_copy_state(*, adb, serial: str, logger=None) -> str:
+    ui_xml = _dump_ui_xml(adb=adb, serial=serial, logger=logger, tag="post_long_press_state")
+    state = _infer_post_long_press_copy_state(ui_xml)
+    if logger:
+        logger.info("session_code_flow_post_long_press_state=%s", state)
+    return state
+
+
+def _infer_post_long_press_copy_state(xml: str) -> str:
+    if not xml:
+        return "unknown"
+
+    candidates = _extract_visible_text_candidates(xml)
+    joined = " ".join(candidates).lower()
+    popup_terms = ("reply", "copy", "forward", "pin", "delete")
+    popup_signal_count = sum(1 for token in popup_terms if token in joined)
+    if "copy" in joined and "reply" in joined and popup_signal_count >= 3:
+        return "popup"
+
+    copy_center = _find_keyword_center_in_ui_xml(xml, keywords=("copy",))
+    if copy_center:
+        _, center_y = copy_center
+        if center_y >= 500:
+            return "popup"
+        return "topbar"
+
+    if any(token in joined for token in ("message selected", "selected", "forward", "delete")):
+        return "topbar"
+    return "unknown"
+
+
+def _find_keyword_center_in_ui_xml(xml: str, *, keywords: tuple[str, ...]) -> tuple[int, int] | None:
+    if not xml:
+        return None
+    nodes = re.findall(r"<node\b[^>]*>", xml)
+    best: tuple[int, int] | None = None
+    for node in nodes:
+        text = html.unescape(_extract_node_attr(node, "text") or "")
+        content_desc = html.unescape(_extract_node_attr(node, "content-desc") or "")
+        payload_low = f"{text} {content_desc}".lower().strip()
+        if not payload_low:
+            continue
+        if not any(keyword in payload_low for keyword in keywords):
+            continue
+        bounds = _parse_bounds(_extract_node_attr(node, "bounds"))
+        if not bounds:
+            continue
+        x1, y1, x2, y2 = bounds
+        center = ((x1 + x2) // 2, (y1 + y2) // 2)
+        if best is None or center[1] < best[1]:
+            best = center
+    return best
 
 
 def _open_telegram_service_chat(*, adb, serial: str, logger=None) -> tuple[bool, Optional[str]]:

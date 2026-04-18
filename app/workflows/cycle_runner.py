@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import random
 import subprocess
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -48,7 +49,13 @@ MYTG_DEBUG_FALLBACK_REASONS = {
     "app_creation_submit_same_form_no_validation",
     "app_creation_submit_button_disabled",
     "app_creation_submit_platform_not_applied",
+    "app_creation_server_generic_error",
     "api_create_failed",
+}
+
+MYTG_DEBUG_FALLBACK_COOLDOWN_REASONS = {
+    "app_creation_server_generic_error",
+    "app_creation_validation_unknown_with_payload",
 }
 
 
@@ -1177,6 +1184,18 @@ class CycleRunner:
                 self.logger.info("mytelegram_rate_limited_credentials_missing_preserve_partial")
                 self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
             elif self._is_mytg_debug_fallback_reason(headless_reason):
+                if self._is_mytg_debug_fallback_cooldown_reason(headless_reason):
+                    wait_seconds = random.randint(180, 420)
+                    self.logger.info(
+                        "mytelegram_debug_fallback_cooldown_start reason=%s wait_seconds=%s",
+                        headless_reason or "unknown",
+                        wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                    self.logger.info(
+                        "mytelegram_debug_fallback_cooldown_done reason=%s",
+                        headless_reason or "unknown",
+                    )
                 self.logger.info("mytelegram_debug_fallback_start reason=%s", headless_reason or "unknown")
                 debug_ok, debug_reason = run_proxied_mytelegram_debug_flow(
                     backend=backend,
@@ -1462,6 +1481,12 @@ class CycleRunner:
         if not token:
             return False
         return token in MYTG_DEBUG_FALLBACK_REASONS
+
+    def _is_mytg_debug_fallback_cooldown_reason(self, reason: str | None) -> bool:
+        token = str(reason or "").strip().lower()
+        if not token:
+            return False
+        return token in MYTG_DEBUG_FALLBACK_COOLDOWN_REASONS
 
     def _current_session_type(self) -> str:
         try:

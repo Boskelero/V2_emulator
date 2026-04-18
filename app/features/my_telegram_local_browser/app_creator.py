@@ -13,6 +13,8 @@ APP_CREATION_RETRYABLE_REASONS = {
     "invalid_short_name",
     "app_creation_submit_no_navigation",
     "app_creation_submit_same_form_no_validation",
+    "app_creation_ajax_no_result",
+    "app_creation_server_generic_error",
 }
 APP_CREATION_DEBUG_DIR = Path("data/debug/mytelegram")
 
@@ -190,11 +192,21 @@ def create_or_extract_app_credentials(
     last_reason: Optional[str] = None
 
     for attempt in range(1, attempt_limit + 1):
+        retry_after_server_error = attempt > 1 and last_reason == "app_creation_server_generic_error"
+        if retry_after_server_error:
+            _refresh_apps_page_for_retry(page, logger=logger, attempt=attempt)
         app_title, short_name = _generate_unique_app_names(used_short_names)
-        app_url = f"https://example.com/{short_name}"
+        app_url = _build_app_url_for_attempt(short_name, attempt=attempt)
         app_description = "Android client integration"
         if logger:
-            logger.info("local browser app creation attempt=%s title=%s short=%s", attempt, app_title, short_name)
+            logger.info(
+                "local browser app creation attempt=%s title=%s short=%s app_url=%s retry_after_server_error=%s",
+                attempt,
+                app_title,
+                short_name,
+                app_url,
+                retry_after_server_error,
+            )
 
         if not _fill_first_visible(
             page,
@@ -296,6 +308,7 @@ def create_or_extract_app_credentials(
             attempt=attempt,
         )
         pre_submit_snapshot = _capture_create_application_submit_snapshot(page, form_state=pre_submit_form_state)
+        _ensure_create_application_submit_debug_tracking(page, logger=logger)
 
         submitted_fields = {
             "app_title": app_title,
@@ -304,6 +317,10 @@ def create_or_extract_app_credentials(
             "app_platform": "android",
             "app_desc": app_description,
         }
+        if retry_after_server_error:
+            if logger:
+                logger.info("mytelegram_app_creation_retry_server_error_backoff attempt=%s sleep_seconds=0.8", attempt)
+            time.sleep(0.8)
 
         _scroll_create_application_button_into_view(page, logger=logger)
         clicked = _click_create_application_button(page, logger=logger)
@@ -336,7 +353,8 @@ def create_or_extract_app_credentials(
             and (not bool(submit_state.get("credentials_ready")))
         ):
             if logger:
-                logger.info("mytelegram_create_application_request_submit_fallback attempt=%s", attempt)
+                logger.info("mytelegram_create_application_js_fallback attempt=%s", attempt)
+            _ensure_create_application_submit_debug_tracking(page, logger=logger)
             _fallback_submit_create_application(page, logger=logger)
             time.sleep(1.1)
             submit_state = _inspect_submit_progress(
@@ -345,7 +363,7 @@ def create_or_extract_app_credentials(
                 submitted_fields=submitted_fields,
                 logger=logger,
                 attempt=attempt,
-                stage="request_submit",
+                stage="js_createApp",
                 log_submit_context=True,
             )
             if submit_state.get("credentials_ready"):
@@ -355,6 +373,31 @@ def create_or_extract_app_credentials(
                     "app_title": app_title,
                     "short_name": short_name,
                 }, None
+            if (
+                bool(submit_state.get("same_form_visible"))
+                and (not bool(submit_state.get("validation_visible")))
+                and (not bool(submit_state.get("credentials_ready")))
+            ):
+                if logger:
+                    logger.info("mytelegram_create_application_dom_click_fallback attempt=%s", attempt)
+                _fallback_dom_click_create_application_button(page, logger=logger)
+                time.sleep(1.1)
+                submit_state = _inspect_submit_progress(
+                    page,
+                    pre_submit_snapshot=pre_submit_snapshot,
+                    submitted_fields=submitted_fields,
+                    logger=logger,
+                    attempt=attempt,
+                    stage="dom_click",
+                    log_submit_context=True,
+                )
+                if submit_state.get("credentials_ready"):
+                    return True, {
+                        "api_id": submit_state.get("api_id"),
+                        "api_hash": submit_state.get("api_hash"),
+                        "app_title": app_title,
+                        "short_name": short_name,
+                    }, None
 
         submit_wait_deadline = time.time() + 18.0
         tick = 0
@@ -405,6 +448,14 @@ def create_or_extract_app_credentials(
             )
         if attempt < attempt_limit and _is_retryable_app_creation_reason(final_reason):
             if logger:
+                if final_reason == "app_creation_server_generic_error":
+                    payload_preview = _sanitize_preview(str(submit_state.get("payload_text") or "ERROR"), limit=220) or "ERROR"
+                    logger.warning("mytelegram_app_creation_server_error payload=%s", payload_preview)
+                    logger.info(
+                        "mytelegram_app_creation_retry_server_error attempt=%s next_attempt=%s",
+                        attempt,
+                        attempt + 1,
+                    )
                 logger.info("mytelegram_app_creation_retry attempt=%s next_attempt=%s reason=%s", attempt, attempt + 1, final_reason)
             continue
         return _app_creation_failure(page, reason=final_reason, logger=logger, phone_key=phone_key)
@@ -634,6 +685,7 @@ def _dump_app_creation_debug_snapshot(
 
     state = _snapshot_apps_page(page)
     form_state = _inspect_create_application_form(page)
+    submit_debug = _read_create_application_submit_debug(page)
     fingerprint = _compact_text_fingerprint(state.get("text_low", ""), limit=1200)
     html_raw = str(state.get("html", "") or "")
     compact_text = _sanitize_preview(str(state.get("text", "") or ""), limit=6000)
@@ -655,6 +707,17 @@ def _dump_app_creation_debug_snapshot(
         f"form_action={form_state.get('form_action') or ''}",
         f"form_method={form_state.get('form_method') or ''}",
         f"validation_candidates={' | '.join(form_state.get('validation_text_candidates') or [])}",
+        f"ajax_called={submit_debug.get('ajax_called')}",
+        f"ajax_call_count={submit_debug.get('ajax_call_count')}",
+        f"ajax_urls={' | '.join(str(x) for x in (submit_debug.get('ajax_urls') or []))}",
+        f"ajax_method={submit_debug.get('ajax_method') or ''}",
+        f"ajax_status={submit_debug.get('ajax_status')}",
+        f"ajax_response_text={_sanitize_preview(str(submit_debug.get('ajax_response_text') or ''), limit=1200)}",
+        f"ajax_success_payload={_sanitize_preview(str(submit_debug.get('ajax_success_payload') or ''), limit=1200)}",
+        f"ajax_error_payload={_sanitize_preview(str(submit_debug.get('ajax_error_payload') or ''), limit=1200)}",
+        f"alert_text_raw={_sanitize_preview(str(submit_debug.get('alert_text_raw') or ''), limit=1200)}",
+        f"alert_text_stringified={_sanitize_preview(str(submit_debug.get('alert_text_stringified') or ''), limit=1200)}",
+        f"alert_text_type={submit_debug.get('alert_text_type') or ''}",
         "",
         "text_snapshot:",
         compact_text,
@@ -699,6 +762,29 @@ def _generate_unique_app_names(used_short_names: set[str]) -> tuple[str, str]:
     title, short = _generate_app_names()
     used_short_names.add(short)
     return title, short
+
+
+def _build_app_url_for_attempt(short_name: str, *, attempt: int) -> str:
+    safe_short = "".join(ch for ch in str(short_name or "").lower() if ch.isalnum() or ch == "-").strip("-")
+    if not safe_short:
+        safe_short = "appclient"
+    patterns = [
+        f"https://{safe_short}.example.org",
+        f"https://app-{safe_short}.example.net",
+        f"https://www.{safe_short}.site",
+    ]
+    idx = (max(1, int(attempt or 1)) - 1) % len(patterns)
+    return patterns[idx]
+
+
+def _refresh_apps_page_for_retry(page: Any, *, logger=None, attempt: int) -> None:
+    try:
+        page.goto("https://my.telegram.org/apps", wait_until="domcontentloaded", timeout=45_000)
+        if logger:
+            logger.info("mytelegram_app_creation_retry_refresh_apps attempt=%s", attempt)
+    except Exception as exc:
+        if logger:
+            logger.warning("mytelegram_app_creation_retry_refresh_apps_failed attempt=%s error=%s", attempt, exc)
 
 
 def _wait_for_create_application_button_ready(
@@ -762,37 +848,15 @@ def _scroll_create_application_button_into_view(page: Any, *, logger=None) -> No
 
 
 def _click_create_application_button(page: Any, *, logger=None) -> bool:
-    clicked = _click_any(
+    return _click_any(
         page,
         [
+            "button#app_save_btn",
             "button:has-text('Create application')",
             "input[value='Create application']",
         ],
         logger=logger,
     )
-    if clicked:
-        return True
-    try:
-        return bool(
-            page.evaluate(
-                """
-                () => {
-                  const isVisible = (el) => !!el && !(el.offsetParent === null);
-                  const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
-                  for (const node of candidates) {
-                    if (!isVisible(node)) continue;
-                    const text = String(node.innerText || node.textContent || node.value || "").toLowerCase();
-                    if (!text.includes("create application")) continue;
-                    node.click();
-                    return true;
-                  }
-                  return false;
-                }
-                """
-            )
-        )
-    except Exception:
-        return False
 
 
 def _capture_create_application_submit_snapshot(page: Any, *, form_state: dict[str, Any]) -> dict[str, Any]:
@@ -825,6 +889,495 @@ def _extract_submit_hash_from_url(url: str) -> str:
     return str((query.get("hash") or [""])[0]).strip()
 
 
+def _ensure_create_application_submit_debug_tracking(page: Any, *, logger=None) -> None:
+    try:
+        page.evaluate(
+            """
+            () => {
+              const w = window;
+              const normalize = (v) => String(v || "").replace(/\\s+/g, " ").trim();
+              const payloadString = (value) => {
+                if (value === null || value === undefined) return "";
+                if (typeof value === "string") return normalize(value);
+                if (typeof value === "number" || typeof value === "boolean") return normalize(String(value));
+                try {
+                  return normalize(JSON.stringify(value));
+                } catch (_) {}
+                try {
+                  return normalize(String(value));
+                } catch (_) {}
+                return "";
+              };
+              const dbg = w.__mytg_debug || {
+                createapp_called: false,
+                createapp_call_count: 0,
+                ajax_called: false,
+                ajax_call_count: 0,
+                ajax_urls: [],
+                ajax_method: "",
+                ajax_status: "",
+                ajax_response_text: "",
+                ajax_success_payload: "",
+                ajax_error_payload: "",
+                ajax_text_status: "",
+                ajax_error_thrown: "",
+                alert_called: false,
+                alert_count: 0,
+                alert_text: "",
+                alert_text_raw: "",
+                alert_text_stringified: "",
+                alert_text_type: "",
+                button_loading: false,
+                button_loading_changed: false,
+                button_loading_count: 0,
+              };
+              w.__mytg_debug = dbg;
+
+              const setDebugText = (key, value, maxLen = 3000) => {
+                const text = payloadString(value);
+                if (!text) return "";
+                const cleaned = text.length > maxLen ? text.slice(0, maxLen) : text;
+                dbg[key] = cleaned;
+                return cleaned;
+              };
+
+              const markButton = () => {
+                try {
+                  const btn =
+                    document.getElementById("app_save_btn") ||
+                    document.querySelector("button#app_save_btn, button[onclick*='createApp']");
+                  if (!btn) return;
+                  const cls = normalize(btn.className || "").toLowerCase();
+                  const loading =
+                    cls.includes("loading") ||
+                    cls.includes("disabled") ||
+                    btn.disabled === true ||
+                    btn.getAttribute("disabled") !== null ||
+                    String(btn.getAttribute("aria-busy") || "").toLowerCase() === "true";
+                  if (loading !== !!dbg.button_loading) {
+                    dbg.button_loading_changed = true;
+                    dbg.button_loading_count = Number(dbg.button_loading_count || 0) + 1;
+                  }
+                  dbg.button_loading = loading;
+                } catch (_) {}
+              };
+              w.__mytg_debug_markButton = markButton;
+              markButton();
+
+              const markAjax = (url, method) => {
+                const low = normalize(url).toLowerCase();
+                if (!low.includes("/apps/create")) return;
+                dbg.ajax_called = true;
+                dbg.ajax_call_count = Number(dbg.ajax_call_count || 0) + 1;
+                dbg.ajax_method = normalize(method || "GET").toUpperCase();
+                if (Array.isArray(dbg.ajax_urls) && dbg.ajax_urls.length < 10) {
+                  dbg.ajax_urls.push(`${dbg.ajax_method}:${normalize(url)}`);
+                }
+              };
+              const mergeAjaxResult = (payload) => {
+                const data = payload || {};
+                const url = data.url || "";
+                const method = data.method || "GET";
+                const low = normalize(url).toLowerCase();
+                if (!low.includes("/apps/create")) return;
+                markAjax(url, method);
+                if (data.status !== undefined && data.status !== null && String(data.status).trim() !== "") {
+                  const statusNum = Number(data.status);
+                  dbg.ajax_status = Number.isFinite(statusNum) ? statusNum : normalize(data.status);
+                }
+                setDebugText("ajax_response_text", data.responseText);
+                setDebugText("ajax_success_payload", data.successPayload);
+                setDebugText("ajax_error_payload", data.errorPayload);
+                setDebugText("ajax_text_status", data.textStatus, 240);
+                setDebugText("ajax_error_thrown", data.errorThrown, 400);
+              };
+
+              if (!w.__mytg_alert_wrapped && typeof w.alert === "function") {
+                const originalAlert = w.alert.bind(w);
+                w.alert = function (msg) {
+                  try {
+                    dbg.alert_called = true;
+                    dbg.alert_count = Number(dbg.alert_count || 0) + 1;
+                    dbg.alert_text_type = typeof msg;
+                    let rawAlert = "";
+                    if (typeof msg === "string") {
+                      rawAlert = msg;
+                    } else {
+                      try {
+                        rawAlert = JSON.stringify(msg);
+                      } catch (_) {
+                        try {
+                          rawAlert = String(msg);
+                        } catch (_) {
+                          rawAlert = "";
+                        }
+                      }
+                    }
+                    dbg.alert_text_raw = String(rawAlert || "");
+                    const stringified = setDebugText("alert_text_stringified", msg, 3000);
+                    dbg.alert_text = stringified || normalize(msg);
+                  } catch (_) {}
+                  return originalAlert(msg);
+                };
+                w.__mytg_alert_wrapped = true;
+              }
+
+              if (!w.__mytg_createapp_wrapped && typeof w.createApp === "function") {
+                const originalCreateApp = w.createApp.bind(w);
+                w.createApp = function (...args) {
+                  try {
+                    dbg.createapp_called = true;
+                    dbg.createapp_call_count = Number(dbg.createapp_call_count || 0) + 1;
+                    markButton();
+                  } catch (_) {}
+                  return originalCreateApp(...args);
+                };
+                w.__mytg_createapp_wrapped = true;
+              }
+
+              if (!w.__mytg_xhr_wrapped && w.XMLHttpRequest && w.XMLHttpRequest.prototype) {
+                const proto = w.XMLHttpRequest.prototype;
+                if (typeof proto.open === "function" && typeof proto.send === "function") {
+                  const originalOpen = proto.open;
+                  const originalSend = proto.send;
+                  proto.open = function (method, url, ...rest) {
+                    try {
+                      this.__mytg_method = method;
+                      this.__mytg_url = url;
+                    } catch (_) {}
+                    return originalOpen.call(this, method, url, ...rest);
+                  };
+                  proto.send = function (...args) {
+                    try {
+                      markAjax(this.__mytg_url, this.__mytg_method);
+                      if (!this.__mytg_debug_events_bound) {
+                        this.__mytg_debug_events_bound = true;
+                        this.addEventListener("loadend", () => {
+                          try {
+                            mergeAjaxResult({
+                              url: this.__mytg_url,
+                              method: this.__mytg_method,
+                              status: this.status,
+                              responseText: this.responseText,
+                              successPayload: this.status >= 200 && this.status < 300 ? this.responseText : "",
+                              errorPayload: this.status >= 400 ? this.responseText : "",
+                              textStatus: this.status >= 200 && this.status < 300 ? "success" : "error",
+                              errorThrown: this.status >= 400 ? (this.statusText || "http_error") : "",
+                            });
+                            markButton();
+                          } catch (_) {}
+                        });
+                        this.addEventListener("error", () => {
+                          try {
+                            mergeAjaxResult({
+                              url: this.__mytg_url,
+                              method: this.__mytg_method,
+                              status: this.status,
+                              responseText: this.responseText,
+                              errorPayload: this.responseText || this.statusText || "xhr_error",
+                              textStatus: "error",
+                              errorThrown: this.statusText || "xhr_error",
+                            });
+                            markButton();
+                          } catch (_) {}
+                        });
+                      }
+                      markButton();
+                    } catch (_) {}
+                    return originalSend.apply(this, args);
+                  };
+                  w.__mytg_xhr_wrapped = true;
+                }
+              }
+
+              if (!w.__mytg_fetch_wrapped && typeof w.fetch === "function") {
+                const originalFetch = w.fetch.bind(w);
+                w.fetch = function (input, init) {
+                  let url = "";
+                  let method = "GET";
+                  try {
+                    if (typeof input === "string") {
+                      url = input;
+                    } else if (input && typeof input.url === "string") {
+                      url = input.url;
+                    }
+                    method = (init && init.method) || (input && input.method) || "GET";
+                    markAjax(url, method);
+                    markButton();
+                  } catch (_) {}
+                  const request = originalFetch(input, init);
+                  if (!request || typeof request.then !== "function") {
+                    return request;
+                  }
+                  return request.then((response) => {
+                    try {
+                      const status = response && typeof response.status !== "undefined" ? response.status : "";
+                      const ok = !!(response && response.ok);
+                      if (response && typeof response.clone === "function") {
+                        response.clone().text().then((bodyText) => {
+                          try {
+                            mergeAjaxResult({
+                              url: url,
+                              method: method,
+                              status: status,
+                              responseText: bodyText,
+                              successPayload: ok ? bodyText : "",
+                              errorPayload: ok ? "" : bodyText,
+                              textStatus: ok ? "success" : "error",
+                              errorThrown: ok ? "" : String((response && response.statusText) || ""),
+                            });
+                            markButton();
+                          } catch (_) {}
+                        }).catch(() => {});
+                      } else {
+                        mergeAjaxResult({
+                          url: url,
+                          method: method,
+                          status: status,
+                          responseText: "",
+                          textStatus: ok ? "success" : "error",
+                          errorThrown: ok ? "" : String((response && response.statusText) || ""),
+                        });
+                        markButton();
+                      }
+                    } catch (_) {}
+                    return response;
+                  }).catch((err) => {
+                    try {
+                      mergeAjaxResult({
+                        url: url,
+                        method: method,
+                        responseText: "",
+                        errorPayload: err,
+                        textStatus: "error",
+                        errorThrown: err,
+                      });
+                      markButton();
+                    } catch (_) {}
+                    throw err;
+                  });
+                };
+                w.__mytg_fetch_wrapped = true;
+              }
+
+              if (!w.__mytg_jquery_ajax_wrapped && w.$ && typeof w.$.ajax === "function") {
+                const originalAjax = w.$.ajax.bind(w.$);
+                w.$.ajax = function (urlOrOptions, maybeOptions) {
+                  let options = null;
+                  let directUrl = "";
+                  if (typeof urlOrOptions === "string") {
+                    directUrl = urlOrOptions;
+                    options = Object.assign({}, maybeOptions || {}, { url: directUrl });
+                  } else if (urlOrOptions && typeof urlOrOptions === "object") {
+                    options = Object.assign({}, urlOrOptions);
+                  }
+                  if (!options || typeof options !== "object") {
+                    return originalAjax(urlOrOptions, maybeOptions);
+                  }
+                  const url = options.url || directUrl;
+                  const method = (options.type || options.method) || "GET";
+                  const userSuccess = typeof options.success === "function" ? options.success : null;
+                  const userError = typeof options.error === "function" ? options.error : null;
+                  options.success = function (data, textStatus, jqXHR) {
+                    try {
+                      mergeAjaxResult({
+                        url: url,
+                        method: method,
+                        status: jqXHR && jqXHR.status,
+                        responseText: jqXHR && jqXHR.responseText,
+                        successPayload: data,
+                        errorPayload: "",
+                        textStatus: textStatus || "success",
+                        errorThrown: "",
+                      });
+                      markButton();
+                    } catch (_) {}
+                    if (userSuccess) {
+                      return userSuccess.apply(this, arguments);
+                    }
+                    return undefined;
+                  };
+                  options.error = function (jqXHR, textStatus, errorThrown) {
+                    try {
+                      mergeAjaxResult({
+                        url: url,
+                        method: method,
+                        status: jqXHR && jqXHR.status,
+                        responseText: jqXHR && jqXHR.responseText,
+                        successPayload: "",
+                        errorPayload: (jqXHR && jqXHR.responseText) || errorThrown || textStatus || "",
+                        textStatus: textStatus || "error",
+                        errorThrown: errorThrown || "",
+                      });
+                      markButton();
+                    } catch (_) {}
+                    if (userError) {
+                      return userError.apply(this, arguments);
+                    }
+                    return undefined;
+                  };
+                  try {
+                    markAjax(url, method);
+                    markButton();
+                  } catch (_) {}
+                  if (typeof urlOrOptions === "string") {
+                    return originalAjax(urlOrOptions, options);
+                  }
+                  return originalAjax(options);
+                };
+                w.__mytg_jquery_ajax_wrapped = true;
+              }
+            }
+            """
+        )
+    except Exception:
+        if logger:
+            logger.info("mytelegram_submit_debug_hooks_failed")
+
+
+def _read_create_application_submit_debug(page: Any) -> dict[str, Any]:
+    try:
+        raw = page.evaluate(
+            """
+            () => {
+              const normalize = (v) => String(v || "").replace(/\\s+/g, " ").trim();
+              const dbg = window.__mytg_debug || {};
+              if (typeof window.__mytg_debug_markButton === "function") {
+                try { window.__mytg_debug_markButton(); } catch (_) {}
+              }
+              return {
+                createapp_called: !!dbg.createapp_called,
+                createapp_call_count: Number(dbg.createapp_call_count || 0),
+                ajax_called: !!dbg.ajax_called,
+                ajax_call_count: Number(dbg.ajax_call_count || 0),
+                ajax_urls: Array.isArray(dbg.ajax_urls) ? dbg.ajax_urls.slice(0, 10) : [],
+                ajax_method: normalize(dbg.ajax_method || ""),
+                ajax_status: dbg.ajax_status === undefined || dbg.ajax_status === null ? "" : dbg.ajax_status,
+                ajax_response_text: normalize(dbg.ajax_response_text || ""),
+                ajax_success_payload: normalize(dbg.ajax_success_payload || ""),
+                ajax_error_payload: normalize(dbg.ajax_error_payload || ""),
+                ajax_text_status: normalize(dbg.ajax_text_status || ""),
+                ajax_error_thrown: normalize(dbg.ajax_error_thrown || ""),
+                alert_called: !!dbg.alert_called,
+                alert_count: Number(dbg.alert_count || 0),
+                alert_text: normalize(dbg.alert_text || ""),
+                alert_text_raw: String(dbg.alert_text_raw || ""),
+                alert_text_stringified: normalize(dbg.alert_text_stringified || ""),
+                alert_text_type: normalize(dbg.alert_text_type || ""),
+                button_loading: !!dbg.button_loading,
+                button_loading_changed: !!dbg.button_loading_changed,
+                button_loading_count: Number(dbg.button_loading_count || 0),
+                createapp_callable: typeof window.createApp === "function",
+              };
+            }
+            """
+        ) or {}
+    except Exception:
+        raw = {}
+    return {
+        "createapp_called": bool(raw.get("createapp_called")) if isinstance(raw, dict) else False,
+        "createapp_call_count": int(raw.get("createapp_call_count") or 0) if isinstance(raw, dict) else 0,
+        "ajax_called": bool(raw.get("ajax_called")) if isinstance(raw, dict) else False,
+        "ajax_call_count": int(raw.get("ajax_call_count") or 0) if isinstance(raw, dict) else 0,
+        "ajax_urls": list(raw.get("ajax_urls") or []) if isinstance(raw, dict) else [],
+        "ajax_method": str(raw.get("ajax_method") or "") if isinstance(raw, dict) else "",
+        "ajax_status": raw.get("ajax_status") if isinstance(raw, dict) else "",
+        "ajax_response_text": str(raw.get("ajax_response_text") or "") if isinstance(raw, dict) else "",
+        "ajax_success_payload": str(raw.get("ajax_success_payload") or "") if isinstance(raw, dict) else "",
+        "ajax_error_payload": str(raw.get("ajax_error_payload") or "") if isinstance(raw, dict) else "",
+        "ajax_text_status": str(raw.get("ajax_text_status") or "") if isinstance(raw, dict) else "",
+        "ajax_error_thrown": str(raw.get("ajax_error_thrown") or "") if isinstance(raw, dict) else "",
+        "alert_called": bool(raw.get("alert_called")) if isinstance(raw, dict) else False,
+        "alert_count": int(raw.get("alert_count") or 0) if isinstance(raw, dict) else 0,
+        "alert_text": str(raw.get("alert_text") or "") if isinstance(raw, dict) else "",
+        "alert_text_raw": str(raw.get("alert_text_raw") or "") if isinstance(raw, dict) else "",
+        "alert_text_stringified": str(raw.get("alert_text_stringified") or "") if isinstance(raw, dict) else "",
+        "alert_text_type": str(raw.get("alert_text_type") or "") if isinstance(raw, dict) else "",
+        "button_loading": bool(raw.get("button_loading")) if isinstance(raw, dict) else False,
+        "button_loading_changed": bool(raw.get("button_loading_changed")) if isinstance(raw, dict) else False,
+        "button_loading_count": int(raw.get("button_loading_count") or 0) if isinstance(raw, dict) else 0,
+        "createapp_callable": bool(raw.get("createapp_callable")) if isinstance(raw, dict) else False,
+    }
+
+
+def _collect_submit_payload_text(submit_debug: dict[str, Any]) -> str:
+    if not isinstance(submit_debug, dict):
+        return ""
+    candidates = [
+        submit_debug.get("ajax_error_payload"),
+        submit_debug.get("ajax_success_payload"),
+        submit_debug.get("ajax_response_text"),
+        submit_debug.get("alert_text_stringified"),
+        submit_debug.get("alert_text_raw"),
+        submit_debug.get("alert_text"),
+    ]
+    parts: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        text = " ".join(str(item or "").split()).strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(text)
+    return " | ".join(parts)
+
+
+def _extract_ajax_status_code(submit_debug: dict[str, Any]) -> Optional[int]:
+    if not isinstance(submit_debug, dict):
+        return None
+    raw = str(submit_debug.get("ajax_status") or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except Exception:
+        match = re.search(r"\d+", raw)
+        if not match:
+            return None
+        try:
+            return int(match.group(0))
+        except Exception:
+            return None
+
+
+def _is_generic_error_token(raw: Any) -> bool:
+    text = " ".join(str(raw or "").split()).strip()
+    if not text:
+        return False
+    while len(text) >= 2 and ((text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'"))):
+        text = text[1:-1].strip()
+    return text.lower() == "error"
+
+
+def _extract_generic_server_error_payload(submit_debug: dict[str, Any]) -> str:
+    if not isinstance(submit_debug, dict):
+        return ""
+    candidates = [
+        submit_debug.get("ajax_success_payload"),
+        submit_debug.get("ajax_response_text"),
+        submit_debug.get("alert_text"),
+        submit_debug.get("alert_text_stringified"),
+        submit_debug.get("alert_text_raw"),
+    ]
+    for item in candidates:
+        if _is_generic_error_token(item):
+            return " ".join(str(item or "").split()).strip()
+    return ""
+
+
+def _is_generic_server_error_submit_debug(submit_debug: dict[str, Any]) -> bool:
+    if not isinstance(submit_debug, dict):
+        return False
+    if not bool(submit_debug.get("ajax_called")):
+        return False
+    if _extract_ajax_status_code(submit_debug) != 200:
+        return False
+    return bool(_extract_generic_server_error_payload(submit_debug))
+
+
 def _inspect_submit_progress(
     page: Any,
     *,
@@ -837,6 +1390,7 @@ def _inspect_submit_progress(
 ) -> dict[str, Any]:
     post_state = _snapshot_apps_page(page)
     post_form = _inspect_create_application_form(page)
+    submit_debug = _read_create_application_submit_debug(page)
     api_id, api_hash = _extract_api_credentials(page)
     credentials_ready = bool(api_id and api_hash)
 
@@ -856,6 +1410,10 @@ def _inspect_submit_progress(
         if _is_static_shortname_helper_text(text.lower()):
             continue
         validation_candidates.append(text)
+    payload_text = _collect_submit_payload_text(submit_debug)
+    payload_reason = _detect_app_creation_validation_issue(payload_text.lower()) if payload_text else None
+    if payload_reason and (not validation_reason or validation_reason == "field_validation_error"):
+        validation_reason = payload_reason
     if not validation_reason and validation_candidates:
         validation_reason = _detect_app_creation_validation_issue(" ".join(validation_candidates).lower())
     first_visible_validation = _first_visible_validation_signal(page)
@@ -872,6 +1430,7 @@ def _inspect_submit_progress(
 
     fields_still_present = _fields_still_present(page)
     same_form_visible = _is_creation_form_still_visible(post_state)
+    app_configuration_visible = bool((post_state.get("markers") or {}).get("app_configuration"))
     reason = _classify_submit_failure_reason(
         credentials_ready=credentials_ready,
         validation_reason=validation_reason,
@@ -882,17 +1441,57 @@ def _inspect_submit_progress(
         url_changed=url_changed,
         hash_changed=hash_changed,
         platform_selected=_is_android_platform_selected(page),
+        submit_debug=submit_debug,
+        app_configuration_visible=app_configuration_visible,
+        payload_text=payload_text,
+        payload_reason=payload_reason,
     )
 
     if logger:
         logger.info(
-            "mytelegram_submit_compare attempt=%s stage=%s url_changed=%s hash_changed=%s fingerprint_changed=%s credentials=%s validation_visible=%s validation_reason=%s fields_still_present=%s same_form=%s reason=%s",
+            "mytelegram_submit_debug stage=%s createApp_called=%s ajax_called=%s ajax_method=%s ajax_status=%s alert_text=%s button_loading=%s button_loading_changed=%s",
+            stage,
+            bool(submit_debug.get("createapp_called")),
+            bool(submit_debug.get("ajax_called")),
+            _sanitize_preview(str(submit_debug.get("ajax_method") or ""), limit=20),
+            _sanitize_preview(str(submit_debug.get("ajax_status") or ""), limit=40),
+            _sanitize_preview(str(submit_debug.get("alert_text") or ""), limit=220),
+            bool(submit_debug.get("button_loading")),
+            bool(submit_debug.get("button_loading_changed")),
+        )
+        if reason == "app_creation_server_generic_error":
+            generic_payload = _extract_generic_server_error_payload(submit_debug) or "ERROR"
+            logger.warning("mytelegram_app_creation_server_error payload=%s", _sanitize_preview(generic_payload, limit=220))
+        if submit_debug.get("ajax_called"):
+            logger.info(
+                "mytelegram_ajax_result stage=%s url=%s method=%s status=%s success_payload=%s error_payload=%s response_text=%s text_status=%s error_thrown=%s",
+                stage,
+                _sanitize_preview(" | ".join(str(x) for x in (submit_debug.get("ajax_urls") or [])), limit=300),
+                _sanitize_preview(str(submit_debug.get("ajax_method") or ""), limit=20),
+                _sanitize_preview(str(submit_debug.get("ajax_status") or ""), limit=40),
+                _sanitize_preview(str(submit_debug.get("ajax_success_payload") or ""), limit=320),
+                _sanitize_preview(str(submit_debug.get("ajax_error_payload") or ""), limit=320),
+                _sanitize_preview(str(submit_debug.get("ajax_response_text") or ""), limit=320),
+                _sanitize_preview(str(submit_debug.get("ajax_text_status") or ""), limit=60),
+                _sanitize_preview(str(submit_debug.get("ajax_error_thrown") or ""), limit=120),
+            )
+        if submit_debug.get("alert_called") or submit_debug.get("alert_text_stringified"):
+            logger.info(
+                "mytelegram_alert_result stage=%s raw=%s stringified=%s type=%s",
+                stage,
+                _sanitize_preview(str(submit_debug.get("alert_text_raw") or ""), limit=320),
+                _sanitize_preview(str(submit_debug.get("alert_text_stringified") or ""), limit=320),
+                _sanitize_preview(str(submit_debug.get("alert_text_type") or ""), limit=40),
+            )
+        logger.info(
+            "mytelegram_submit_compare attempt=%s stage=%s url_changed=%s hash_changed=%s fingerprint_changed=%s credentials=%s app_configuration=%s validation_visible=%s validation_reason=%s fields_still_present=%s same_form=%s reason=%s",
             attempt,
             stage,
             url_changed,
             hash_changed,
             fingerprint_changed,
             credentials_ready,
+            app_configuration_visible,
             validation_visible,
             validation_reason or "none",
             fields_still_present,
@@ -909,6 +1508,9 @@ def _inspect_submit_progress(
         "fields_still_present": fields_still_present,
         "url_changed": url_changed,
         "hash_changed": hash_changed,
+        "submit_debug": submit_debug,
+        "payload_text": payload_text,
+        "payload_reason": payload_reason,
         "reason": reason,
     }
 
@@ -924,17 +1526,35 @@ def _classify_submit_failure_reason(
     url_changed: bool,
     hash_changed: bool,
     platform_selected: bool,
+    submit_debug: dict[str, Any],
+    app_configuration_visible: bool,
+    payload_text: str,
+    payload_reason: str | None,
 ) -> Optional[str]:
     if credentials_ready:
         return None
+    if app_configuration_visible:
+        return "api_credentials_not_found"
+    if _is_generic_server_error_submit_debug(submit_debug):
+        return "app_creation_server_generic_error"
+    if payload_reason:
+        return payload_reason
     if validation_reason:
         return validation_reason
+    payload_present = bool(" ".join(str(payload_text or "").split()).strip())
+    if payload_present:
+        return "app_creation_validation_unknown_with_payload"
     selected_platform_value = str(form_state.get("selected_platform_value") or "")
     if same_form_visible and not (_platform_value_is_android(selected_platform_value) or platform_selected):
         return "app_creation_submit_platform_not_applied"
     if same_form_visible and bool(form_state.get("create_button_present")) and form_state.get("create_button_enabled") is False:
         return "app_creation_submit_button_disabled"
+    ajax_called = bool(submit_debug.get("ajax_called"))
     if same_form_visible and fields_still_present and not validation_visible:
+        if ajax_called and payload_present:
+            return "app_creation_validation_unknown_with_payload"
+        if ajax_called:
+            return "app_creation_ajax_no_result"
         if not url_changed and not hash_changed:
             return "app_creation_submit_same_form_no_validation"
         if not url_changed:
@@ -1108,15 +1728,27 @@ def _detect_app_creation_validation_issue(text_low: str) -> Optional[str]:
         ("short name has already been taken", "duplicate_short_name"),
         ("short name is already taken", "duplicate_short_name"),
         ("short name already exists", "duplicate_short_name"),
+        ("short_name has already been taken", "duplicate_short_name"),
         ("invalid short name", "invalid_short_name"),
         ("short name is invalid", "invalid_short_name"),
         ("short name can only contain", "invalid_short_name"),
+        ("short_name is invalid", "invalid_short_name"),
+        ("short name should", "invalid_short_name"),
         ("enter a valid url", "url_invalid"),
         ("please enter a valid url", "url_invalid"),
         ("url is invalid", "url_invalid"),
         ("invalid url", "url_invalid"),
         ("url is required", "url_required"),
         ("description is required", "description_required"),
+        ("invalid description", "description_invalid"),
+        ("description is invalid", "description_invalid"),
+        ("title is required", "title_required"),
+        ("app title is required", "title_required"),
+        ("invalid title", "title_invalid"),
+        ("title is invalid", "title_invalid"),
+        ("platform is required", "platform_required"),
+        ("select platform", "platform_required"),
+        ("choose platform", "platform_required"),
         ("this field is required", "field_validation_error"),
         ("field required", "field_validation_error"),
         ("please fill out this field", "field_validation_error"),
@@ -1139,6 +1771,14 @@ def _detect_app_creation_validation_issue(text_low: str) -> Optional[str]:
         return "description_required"
     if "description" in lowered and "invalid" in lowered:
         return "description_invalid"
+    if "title" in lowered and "required" in lowered:
+        return "title_required"
+    if "title" in lowered and "invalid" in lowered:
+        return "title_invalid"
+    if "platform" in lowered and ("required" in lowered or "select" in lowered or "choose" in lowered):
+        return "platform_required"
+    if "required" in lowered or "invalid" in lowered:
+        return "field_validation_error"
     return None
 
 
@@ -1168,40 +1808,58 @@ def _ensure_android_platform_selected(page: Any, *, logger=None) -> bool:
 
 def _fallback_submit_create_application(page: Any, *, logger=None) -> bool:
     try:
-        submitted = bool(
+        _ensure_create_application_submit_debug_tracking(page, logger=logger)
+        result = page.evaluate(
+            """
+            () => {
+              const callable = typeof window.createApp === "function";
+              if (!callable) return { called: false, callable: false, error: "" };
+              try {
+                window.createApp();
+                return { called: true, callable: true, error: "" };
+              } catch (err) {
+                return { called: false, callable: true, error: String(err || "") };
+              }
+            }
+            """
+        ) or {}
+        submitted = bool(result.get("called")) if isinstance(result, dict) else False
+        callable = bool(result.get("callable")) if isinstance(result, dict) else False
+        error_text = str(result.get("error") or "") if isinstance(result, dict) else ""
+        if logger:
+            logger.info(
+                "mytelegram_create_application_fallback_submit method=js_createApp submitted=%s callable=%s error=%s",
+                submitted,
+                callable,
+                _sanitize_preview(error_text, limit=180),
+            )
+        return submitted
+    except Exception:
+        return False
+
+
+def _fallback_dom_click_create_application_button(page: Any, *, logger=None) -> bool:
+    try:
+        clicked = bool(
             page.evaluate(
                 """
                 () => {
                   const isVisible = (el) => !!el && !(el.offsetParent === null);
-                  const candidates = Array.from(document.querySelectorAll("button, input[type='submit'], input[type='button']"));
-                  let createButton = null;
-                  for (const node of candidates) {
-                    if (!isVisible(node)) continue;
-                    const text = String(node.innerText || node.textContent || node.value || "").toLowerCase();
-                    if (text.includes("create application")) {
-                      createButton = node;
-                      break;
-                    }
-                  }
-                  if (!createButton) return false;
-                  const form = createButton.form || createButton.closest("form");
-                  if (!form) return false;
-                  if (typeof form.requestSubmit === "function") {
-                    form.requestSubmit(createButton);
+                  const btn =
+                    document.getElementById("app_save_btn") ||
+                    document.querySelector("button#app_save_btn, button[onclick*='createApp']");
+                  if (btn && isVisible(btn) && typeof btn.click === "function") {
+                    btn.click();
                     return true;
                   }
-                  form.submit();
-                  return true;
+                  return false;
                 }
                 """
             )
         )
         if logger:
-            logger.info(
-                "mytelegram_create_application_fallback_submit method=request_submit submitted=%s",
-                submitted,
-            )
-        return submitted
+            logger.info("mytelegram_create_application_fallback_submit method=dom_click clicked=%s", clicked)
+        return clicked
     except Exception:
         return False
 

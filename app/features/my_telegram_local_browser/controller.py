@@ -537,6 +537,7 @@ def run_proxied_mytelegram_full_flow(
     BROWSER_STATE_DIR.mkdir(parents=True, exist_ok=True)
     last_failure_reason: str | None = None
     for attempt in range(1, HTTP_PROXY_MAX_ATTEMPTS + 1):
+        proxy_server_error_attempts = 0
         proxy_config, proxy_line, proxy_reason = _load_random_http_proxy_entry(logger=logger)
         if not proxy_config:
             fail_reason = proxy_reason or "http_proxy_load_failed"
@@ -824,6 +825,33 @@ def run_proxied_mytelegram_full_flow(
                     )
                 if not creds_ok or not creds:
                     fail_reason = creds_reason or "api_create_failed"
+                    last_failure_reason = fail_reason
+                    if fail_reason == "app_creation_server_generic_error":
+                        proxy_server_error_attempts += 1
+                        if logger:
+                            logger.warning(
+                                "mytelegram_app_creation_server_error proxy_attempt=%s server_error_attempts=%s payload=%s",
+                                attempt,
+                                proxy_server_error_attempts,
+                                "ERROR",
+                            )
+                        if proxy_line:
+                            try:
+                                _remove_http_proxy_from_list(proxy_line, logger=logger)
+                                if logger:
+                                    host, port = _proxy_line_host_port(proxy_line)
+                                    logger.warning(
+                                        "http_proxy_removed_soft_block host=%s port=%s reason=app_creation_server_generic_error",
+                                        host or "unknown",
+                                        port or "unknown",
+                                    )
+                            except Exception as exc:
+                                if logger:
+                                    logger.warning("http_proxy_remove_soft_block_failed error=%s", exc)
+                        if attempt < HTTP_PROXY_MAX_ATTEMPTS:
+                            if logger:
+                                logger.info("http_proxy_retry_after_soft_block attempt=%s", attempt + 1)
+                            continue
                     _save_storage_state(session, state_path=state_path, logger=logger)
                     _mark_api_creation_retry_ready(
                         phone_key=phone_key,
@@ -846,6 +874,15 @@ def run_proxied_mytelegram_full_flow(
                 )
                 _save_storage_state(session, state_path=state_path, logger=logger)
                 _mark_proxied_browser_state(phone_key=phone_key, success=True, reason=None, headless=headless)
+                if proxy_line:
+                    try:
+                        _remove_http_proxy_from_list(proxy_line, logger=logger)
+                        if logger:
+                            host, port = _proxy_line_host_port(proxy_line)
+                            logger.info("http_proxy_removed_after_success host=%s port=%s", host, port)
+                    except Exception as exc:
+                        if logger:
+                            logger.warning("http_proxy_remove_after_success_failed error=%s", exc)
                 if logger:
                     logger.info("mytelegram_proxied_credentials_saved")
                 return True, None
