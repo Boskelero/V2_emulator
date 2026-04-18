@@ -31,7 +31,6 @@ data/browser_state/
 data/mytelegram_browser_state/
 data/debug/
 sessions/
-
 # -----------------------------
 # Local proxy pools (machine/local data)
 # -----------------------------
