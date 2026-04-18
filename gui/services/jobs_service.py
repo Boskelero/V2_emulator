@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from gui.services.common import fmt_dt, parse_iso, project_path, read_json
+
+
+class JobsDataService:
+    def __init__(self):
+        self.jobs_path = project_path("data/runtime/jobs.json")
+        self.current_job_path = project_path("data/runtime/current_job.json")
+
+    def load_jobs(self) -> list[dict[str, Any]]:
+        jobs_data = read_json(self.jobs_path) or {}
+        pointer = read_json(self.current_job_path) or {}
+        current_job_id = pointer.get("job_id") if isinstance(pointer, dict) else None
+
+        jobs_block: Any = {}
+        if isinstance(jobs_data, dict):
+            jobs_block = jobs_data.get("jobs", {})
+        elif isinstance(jobs_data, list):
+            jobs_block = jobs_data
+
+        rows: list[dict[str, Any]] = []
+        if isinstance(jobs_block, dict):
+            for job_id, payload in jobs_block.items():
+                if isinstance(payload, dict):
+                    rows.append(self._to_row(payload, fallback_id=str(job_id), current_job_id=current_job_id))
+        elif isinstance(jobs_block, list):
+            for payload in jobs_block:
+                if isinstance(payload, dict):
+                    rows.append(self._to_row(payload, fallback_id="", current_job_id=current_job_id))
+
+        rows.sort(key=lambda item: item.get("updated_sort") or datetime.min, reverse=True)
+        return rows
+
+    def stats(self) -> dict[str, int]:
+        jobs = self.load_jobs()
+        stats = {
+            "total": len(jobs),
+            "pending": 0,
+            "running": 0,
+            "paused": 0,
+            "done": 0,
+            "stopped": 0,
+        }
+        for row in jobs:
+            status = str(row.get("status") or "").strip().lower()
+            if status in stats:
+                stats[status] += 1
+        return stats
+
+    def _to_row(self, payload: dict[str, Any], *, fallback_id: str, current_job_id: str | None) -> dict[str, Any]:
+        job_id = str(payload.get("id") or fallback_id or "")
+        updated_raw = payload.get("updated_at")
+        created_raw = payload.get("created_at")
+        updated_sort = parse_iso(updated_raw) or parse_iso(created_raw)
+
+        return {
+            "job_id": job_id,
+            "name": str(payload.get("name") or "unnamed"),
+            "target_count": int(payload.get("target_count") or 0),
+            "session_type": str(payload.get("session_type") or "both"),
+            "completed_count": int(payload.get("completed_count") or 0),
+            "partial_count": int(payload.get("partial_count") or 0),
+            "failed_count": int(payload.get("failed_count") or 0),
+            "status": str(payload.get("status") or "pending"),
+            "stop_reason": str(payload.get("stop_reason") or "-"),
+            "created_at": fmt_dt(created_raw),
+            "updated_at": fmt_dt(updated_raw),
+            "is_current": bool(current_job_id and job_id == current_job_id),
+            "updated_sort": updated_sort,
+        }
+

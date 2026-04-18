@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from gui.services.job_control_service import JobControlService
+from gui.services.job_logs_service import JobLogsService
+from gui.services.preflight_service import PreflightService
+from gui.state.view_models import GUIDataProvider, TableColumnVM
+from gui.theme import APP_COLORS, FONT_FAMILY
+from gui.utils.ui_actions import copy_to_clipboard
+from gui.widgets.action_bar import ActionBar
+from gui.widgets.table_panel import TablePanel
+
+
+class JobsView(tk.Frame):
+    def __init__(self, parent: tk.Widget, data_provider: GUIDataProvider):
+        super().__init__(parent, bg=APP_COLORS["bg"])
+        self.data_provider = data_provider
+        self.job_control = JobControlService()
+        self.preflight_service = PreflightService(job_control=self.job_control)
+        self.job_logs = JobLogsService()
+
+        self.selected_job_id: str | None = None
+        self._auto_refresh_id: str | None = None
+
+        ActionBar(
+            self,
+            title="Jobs",
+            note="Create and run one real job at a time. GUI wraps existing job/workflow services.",
+            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Pause Job", "Preflight", "Copy Job ID"],
+            action_map={
+                "Refresh": self.refresh,
+                "Create Job": self._create_job,
+                "Set Active": self._set_active_job,
+                "Run Job": self._run_job,
+                "Pause Job": self._pause_job,
+                "Preflight": self._show_preflight,
+                "Copy Job ID": self._copy_selected_job_id,
+            },
+            enabled=True,
+        ).pack(fill="x", pady=(0, 10))
+
+        self.current_panel = tk.Frame(
+            self,
+            bg=APP_COLORS["panel"],
+            highlightthickness=1,
+            highlightbackground=APP_COLORS["border"],
+            padx=10,
+            pady=8,
+        )
+        self.current_panel.pack(fill="x", pady=(0, 10))
+        self.current_job_text = tk.Label(
+            self.current_panel,
+            text="Active job: -",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["text"],
+            font=(FONT_FAMILY, 10, "bold"),
+            anchor="w",
+        )
+        self.current_job_text.pack(fill="x")
+        self.current_status_text = tk.Label(
+            self.current_panel,
+            text="Runner: idle",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            font=(FONT_FAMILY, 9),
+            anchor="w",
+        )
+        self.current_status_text.pack(fill="x", pady=(2, 0))
+
+        columns = [
+            TableColumnVM("job_id", "Job", 220),
+            TableColumnVM("name", "Name", 180),
+            TableColumnVM("target", "Target", 70, "center"),
+            TableColumnVM("session_mode", "Session", 90, "center"),
+            TableColumnVM("completed", "Completed", 85, "center"),
+            TableColumnVM("partial", "Partial", 80, "center"),
+            TableColumnVM("failed", "Failed", 80, "center"),
+            TableColumnVM("status", "Status", 100, "center"),
+            TableColumnVM("stop_reason", "Stop Reason", 140),
+            TableColumnVM("updated_at", "Updated", 170),
+        ]
+        self.table = TablePanel(self, "Job Queue and History", columns=columns, height=10)
+        self.table.pack(fill="both", expand=True)
+        self.table.tree.bind("<<TreeviewSelect>>", lambda _event: self._on_selected_job_changed())
+
+        self.log_panel = tk.Frame(
+            self,
+            bg=APP_COLORS["panel"],
+            highlightthickness=1,
+            highlightbackground=APP_COLORS["border"],
+            padx=10,
+            pady=10,
+        )
+        self.log_panel.pack(fill="both", expand=True, pady=(10, 0))
+
+        log_top = tk.Frame(self.log_panel, bg=APP_COLORS["panel"])
+        log_top.pack(fill="x")
+        tk.Label(
+            log_top,
+            text="Job Log",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["text"],
+            font=(FONT_FAMILY, 10, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        self.log_source_text = tk.Label(
+            log_top,
+            text="source: -",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            font=(FONT_FAMILY, 9),
+            anchor="e",
+        )
+        self.log_source_text.pack(side="right")
+
+        self.log_text = tk.Text(
+            self.log_panel,
+            height=12,
+            bg=APP_COLORS["panel_alt"],
+            fg=APP_COLORS["text"],
+            insertbackground=APP_COLORS["text"],
+            wrap="none",
+            relief="flat",
+        )
+        self.log_text.pack(fill="both", expand=True, pady=(8, 0))
+        self.log_text.configure(state="disabled")
+
+        self.bind("<Destroy>", self._on_destroy)
+
+        self.refresh()
+        self._schedule_auto_refresh()
+
+    def refresh(self) -> None:
+        jobs = self.data_provider.get_jobs()
+        rows: list[dict[str, str]] = []
+        current_id: str | None = None
+        for job in jobs:
+            raw_job_id = str(job.job_id or "").replace(" *", "").strip()
+            if job.is_current:
+                current_id = raw_job_id
+            rows.append(
+                {
+                    "job_id": job.job_id,
+                    "raw_job_id": raw_job_id,
+                    "name": job.name,
+                    "target": str(job.target),
+                    "session_mode": job.session_mode,
+                    "completed": str(job.completed),
+                    "partial": str(job.partial),
+                    "failed": str(job.failed),
+                    "status": job.status,
+                    "stop_reason": job.stop_reason,
+                    "updated_at": job.updated_at,
+                }
+            )
+        self.table.set_rows(rows)
+
+        if not self.selected_job_id and current_id:
+            self.selected_job_id = current_id
+
+        if self.selected_job_id:
+            selected = self.table.select_by(key="raw_job_id", value=self.selected_job_id)
+            if not selected and current_id:
+                self.selected_job_id = current_id
+                self.table.select_by(key="raw_job_id", value=current_id)
+
+        self._refresh_current_details()
+        self._refresh_log_view()
+
+    def _refresh_current_details(self) -> None:
+        active = self.job_control.active_job()
+        if not active:
+            self.current_job_text.configure(text="Active job: -")
+        else:
+            self.current_job_text.configure(
+                text=(
+                    f"Active job: {active.id} | {active.name} | target={active.target_count} | "
+                    f"session={active.session_type} | completed={active.completed_count} | "
+                    f"partial={active.partial_count} | failed={active.failed_count} | status={active.status}"
+                )
+            )
+
+        if self.job_control.is_running():
+            status_text = "Runner: running"
+        else:
+            status_text = "Runner: idle"
+        last_error = self.job_control.last_run_error()
+        if last_error:
+            status_text = f"{status_text} | last error: {last_error}"
+        self.current_status_text.configure(text=status_text)
+
+    def _refresh_log_view(self) -> None:
+        target_job_id = self.selected_job_id
+        if not target_job_id:
+            active = self.job_control.active_job()
+            target_job_id = str(active.id) if active else ""
+
+        snapshot = self.job_logs.read_for_job(target_job_id or "", limit=500)
+        self.log_source_text.configure(text=f"source: {snapshot.source} | {snapshot.path}")
+        body = "\n".join(snapshot.lines) if snapshot.lines else "(no log lines yet)"
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.insert("1.0", body)
+        self.log_text.configure(state="disabled")
+        self.log_text.see("end")
+
+    def _on_selected_job_changed(self) -> None:
+        row = self.table.get_selected_row()
+        if not row:
+            return
+        self.selected_job_id = str(row.get("raw_job_id") or "").strip() or None
+        self._refresh_log_view()
+
+    def _create_job(self) -> None:
+        dialog = _CreateJobDialog(self)
+        self.wait_window(dialog)
+        if not dialog.result:
+            return
+        payload = dialog.result
+        result = self.job_control.create_job(
+            name=str(payload.get("name") or ""),
+            target_count=int(payload.get("target_count") or 1),
+            session_type=str(payload.get("session_type") or "both"),
+        )
+        if not result.ok:
+            messagebox.showerror("Create Job", result.message)
+            return
+        self.selected_job_id = str((result.payload or {}).get("job_id") or "")
+        self.refresh()
+        messagebox.showinfo("Create Job", result.message)
+
+    def _set_active_job(self) -> None:
+        row = self.table.get_selected_row()
+        if not row:
+            messagebox.showwarning("Jobs", "Select a job first.")
+            return
+        job_id = str(row.get("raw_job_id") or "").strip()
+        result = self.job_control.set_active_job(job_id)
+        if not result.ok:
+            messagebox.showerror("Jobs", result.message)
+            return
+        self.selected_job_id = job_id
+        self.refresh()
+
+    def _run_job(self) -> None:
+        selected_job_id = self._selected_or_active_job_id()
+        report = self.preflight_service.run(job_id=selected_job_id)
+        if report.blockers:
+            self._show_preflight_report(report, title="Preflight Blocked")
+            return
+
+        if report.warnings:
+            continue_anyway = messagebox.askyesno(
+                "Preflight Warnings",
+                "Preflight returned warnings. Continue running job?",
+            )
+            if not continue_anyway:
+                return
+
+        result = self.job_control.run_job(job_id=selected_job_id)
+        if not result.ok:
+            messagebox.showerror("Run Job", result.message)
+            return
+        self.refresh()
+        messagebox.showinfo("Run Job", result.message)
+
+    def _pause_job(self) -> None:
+        result = self.job_control.pause_active_job()
+        if not result.ok:
+            messagebox.showerror("Pause Job", result.message)
+            return
+        self.refresh()
+        messagebox.showinfo("Pause Job", result.message)
+
+    def _show_preflight(self) -> None:
+        selected_job_id = self._selected_or_active_job_id()
+        report = self.preflight_service.run(job_id=selected_job_id)
+        self._show_preflight_report(report, title="Preflight Result")
+
+    def _show_preflight_report(self, report, *, title: str) -> None:
+        lines: list[str] = []
+        lines.append(f"Ready: {'YES' if report.ready else 'NO'}")
+        lines.append("")
+        if report.checks:
+            lines.append("Checks:")
+            lines.extend(f"- {line}" for line in report.checks)
+            lines.append("")
+        if report.warnings:
+            lines.append("Warnings:")
+            lines.extend(f"- {line}" for line in report.warnings)
+            lines.append("")
+        if report.blockers:
+            lines.append("Blockers:")
+            lines.extend(f"- {line}" for line in report.blockers)
+        messagebox.showinfo(title, "\n".join(lines).strip())
+
+    def _copy_selected_job_id(self) -> None:
+        row = self.table.get_selected_row()
+        if not row:
+            messagebox.showwarning("Jobs", "Select a job first.")
+            return
+        raw = str(row.get("raw_job_id") or "").strip()
+        copy_to_clipboard(self, raw, label="Job ID")
+
+    def _selected_or_active_job_id(self) -> str | None:
+        row = self.table.get_selected_row()
+        if row:
+            selected = str(row.get("raw_job_id") or "").strip()
+            if selected:
+                return selected
+        active = self.job_control.active_job()
+        if not active:
+            return None
+        return str(active.id)
+
+    def _schedule_auto_refresh(self) -> None:
+        if not self.winfo_exists():
+            return
+        self._auto_refresh_id = self.after(2000, self._auto_refresh_tick)
+
+    def _auto_refresh_tick(self) -> None:
+        if not self.winfo_exists():
+            return
+        self.refresh()
+        self._schedule_auto_refresh()
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is not self:
+            return
+        if self._auto_refresh_id:
+            try:
+                self.after_cancel(self._auto_refresh_id)
+            except Exception:
+                pass
+            self._auto_refresh_id = None
+
+
+class _CreateJobDialog(tk.Toplevel):
+    def __init__(self, parent: tk.Widget):
+        super().__init__(parent)
+        self.result: dict[str, object] | None = None
+        self._parent = parent
+        self.title("Create Job")
+        self.geometry("420x260")
+        self.resizable(False, False)
+        self.transient(parent.winfo_toplevel())
+        self.grab_set()
+        self.configure(bg=APP_COLORS["panel"])
+
+        self.name_var = tk.StringVar()
+        self.target_var = tk.StringVar(value="1")
+        self.session_var = tk.StringVar(value="both")
+
+        body = tk.Frame(self, bg=APP_COLORS["panel"], padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+
+        form = tk.Frame(body, bg=APP_COLORS["panel"])
+        form.pack(fill="both", expand=True)
+
+        self.name_entry = self._build_form_field(form, "Name", ttk.Entry(form, textvariable=self.name_var))
+        self.target_entry = self._build_form_field(form, "Target Count", ttk.Entry(form, textvariable=self.target_var))
+
+        self.session_combo = ttk.Combobox(
+            form,
+            textvariable=self.session_var,
+            state="readonly",
+            values=["both", "pyrogram", "telethon"],
+        )
+        self._build_form_field(form, "Session Type", self.session_combo)
+
+        footer = tk.Frame(body, bg=APP_COLORS["panel"])
+        footer.pack(fill="x", pady=(12, 0))
+        ttk.Button(footer, text="Cancel", command=self._on_cancel).pack(side="right")
+        ttk.Button(footer, text="Create Job", command=self._on_create).pack(side="right", padx=(0, 8))
+
+        self.bind("<Return>", self._on_enter)
+        self.bind("<Escape>", self._on_escape)
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self.update_idletasks()
+        self._center_over_parent()
+        self.name_entry.focus_set()
+
+    def _on_create(self) -> None:
+        name = self.name_var.get().strip()
+        target_raw = self.target_var.get().strip()
+        session = self.session_var.get().strip().lower()
+
+        if not name:
+            messagebox.showerror("Create Job", "Name is required.", parent=self)
+            self.name_entry.focus_set()
+            return
+
+        if not target_raw:
+            messagebox.showerror("Create Job", "Target count is required.", parent=self)
+            self.target_entry.focus_set()
+            return
+
+        try:
+            target = int(target_raw)
+        except Exception:
+            messagebox.showerror("Create Job", "Target count must be a number.", parent=self)
+            self.target_entry.focus_set()
+            return
+
+        if target < 1:
+            messagebox.showerror("Create Job", "Target count must be at least 1.", parent=self)
+            self.target_entry.focus_set()
+            return
+
+        if not session:
+            messagebox.showerror("Create Job", "Session type is required.", parent=self)
+            self.session_combo.focus_set()
+            return
+
+        if session not in {"both", "pyrogram", "telethon"}:
+            messagebox.showerror("Create Job", "Unsupported session type.", parent=self)
+            self.session_combo.focus_set()
+            return
+
+        self.result = {"name": name, "target_count": target, "session_type": session}
+        self.destroy()
+
+    def _on_cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+    def _on_enter(self, _event=None) -> None:
+        self._on_create()
+
+    def _on_escape(self, _event=None) -> None:
+        self._on_cancel()
+
+    def _build_form_field(self, parent: tk.Widget, label: str, input_widget: tk.Widget):
+        frame = tk.Frame(parent, bg=APP_COLORS["panel"])
+        frame.pack(fill="x", pady=6)
+        tk.Label(
+            frame,
+            text=label,
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["text"],
+            anchor="w",
+            font=(FONT_FAMILY, 9, "bold"),
+        ).pack(fill="x", pady=(0, 4))
+        input_widget.pack(fill="x")
+        return input_widget
+
+    def _center_over_parent(self) -> None:
+        try:
+            parent_win = self._parent.winfo_toplevel()
+            parent_win.update_idletasks()
+            px = parent_win.winfo_rootx()
+            py = parent_win.winfo_rooty()
+            pw = parent_win.winfo_width()
+            ph = parent_win.winfo_height()
+
+            ww = self.winfo_width()
+            wh = self.winfo_height()
+            x = px + max(0, (pw - ww) // 2)
+            y = py + max(0, (ph - wh) // 2)
+            self.geometry(f"{ww}x{wh}+{x}+{y}")
+        except Exception:
+            pass

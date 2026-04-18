@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
+import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 import time
 from typing import Optional
 
@@ -19,44 +23,75 @@ class JobRunner:
         if not job:
             print("No active job selected.")
             return
+        job_id = job.id
 
-        self.logger.info("Starting job %s (target=%s)", job.id, job.target_count)
-        self.job_service.update_job(job.id, status="running", stop_reason=None)
+        handler = self._attach_job_log_handler(job_id)
+        started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.logger.info("=== JOB START ===")
+        self.logger.info(
+            "job_id=%s name=%s target=%s session=%s started_at=%s",
+            job_id,
+            job.name,
+            job.target_count,
+            job.session_type,
+            started_at,
+        )
+        try:
+            self.logger.info("Starting job %s (target=%s)", job_id, job.target_count)
+            self.job_service.update_job(job_id, status="running", stop_reason=None)
 
-        while True:
-            job = self.job_service.get(job.id)
-            if not job:
-                self.logger.warning("Active job disappeared; stopping.")
-                break
-            if job.status in {"paused", "stopped", "done"}:
-                self.logger.info("Job status is %s; stopping loop.", job.status)
-                break
-            if job.completed_count >= job.target_count:
-                self.job_service.update_job(job.id, status="done", stop_reason="target_reached")
-                self.logger.info("Job %s reached target (%s).", job.id, job.target_count)
-                break
+            while True:
+                job = self.job_service.get(job_id)
+                if not job:
+                    self.logger.warning("Active job disappeared; stopping.")
+                    break
+                if job.status in {"paused", "stopped", "done"}:
+                    self.logger.info("Job status is %s; stopping loop.", job.status)
+                    break
+                if job.completed_count >= job.target_count:
+                    self.job_service.update_job(job.id, status="done", stop_reason="target_reached")
+                    self.logger.info("Job %s reached target (%s).", job.id, job.target_count)
+                    break
 
-            result = self.cycle_runner.run_workflow()
+                result = self.cycle_runner.run_workflow()
 
-            # Refresh job after cycle (counters may have changed inside CycleRunner).
-            job = self.job_service.get(job.id)
-            if not job:
-                break
+                # Refresh job after cycle (counters may have changed inside CycleRunner).
+                job = self.job_service.get(job.id)
+                if not job:
+                    break
 
-            if job.completed_count >= job.target_count:
-                self.job_service.update_job(job.id, status="done", stop_reason="target_reached")
-                break
+                if job.completed_count >= job.target_count:
+                    self.job_service.update_job(job.id, status="done", stop_reason="target_reached")
+                    break
 
-            if result.stop_reason in {"no_proxies", "no_balance", "no_number"}:
-                self.job_service.update_job(job.id, status="stopped", stop_reason=result.stop_reason)
-                self.logger.info("Job %s stopped due to %s", job.id, result.stop_reason)
-                break
+                if result.stop_reason in {"no_proxies", "no_balance", "no_number"}:
+                    self.job_service.update_job(job.id, status="stopped", stop_reason=result.stop_reason)
+                    self.logger.info("Job %s stopped due to %s", job.id, result.stop_reason)
+                    break
 
-            if job.status in {"paused", "stopped"}:
-                self.logger.info("Job %s paused/stopped externally.", job.id)
-                break
+                if job.status in {"paused", "stopped"}:
+                    self.logger.info("Job %s paused/stopped externally.", job.id)
+                    break
 
-            time.sleep(self.sleep_between_cycles)
+                time.sleep(self.sleep_between_cycles)
+        finally:
+            final_job = self.job_service.get(job_id)
+            ended_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if final_job:
+                self.logger.info(
+                    "job_id=%s status=%s completed=%s partial=%s failed=%s stop_reason=%s ended_at=%s",
+                    final_job.id,
+                    final_job.status,
+                    final_job.completed_count,
+                    final_job.partial_count,
+                    final_job.failed_count,
+                    final_job.stop_reason or "-",
+                    ended_at,
+                )
+            else:
+                self.logger.info("job_id=%s status=unknown ended_at=%s", job_id, ended_at)
+            self.logger.info("=== JOB END ===")
+            self._detach_job_log_handler(handler)
 
     def pause_active_job(self, reason: Optional[str] = None) -> None:
         job = self.job_service.get_current_job()
@@ -82,3 +117,36 @@ class JobRunner:
             f"partial={job.partial_count} | failed={job.failed_count} | "
             f"status={job.status} | stop={job.stop_reason or '-'}"
         )
+
+    def _attach_job_log_handler(self, job_id: str):
+        Path("logs/jobs").mkdir(parents=True, exist_ok=True)
+        job_log_path = Path("logs/jobs") / f"{job_id}.log"
+
+        formatter = logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        handler = RotatingFileHandler(
+            job_log_path,
+            maxBytes=5_000_000,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(formatter)
+
+        root_logger = logging.getLogger("automation")
+        root_logger.addHandler(handler)
+        return handler
+
+    def _detach_job_log_handler(self, handler) -> None:
+        if handler is None:
+            return
+        root_logger = logging.getLogger("automation")
+        try:
+            root_logger.removeHandler(handler)
+        except Exception:
+            pass
+        try:
+            handler.close()
+        except Exception:
+            pass
