@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
+from gui.services.setup_actions_service import SetupActionsService
+from gui.services.setup_readiness_service import SetupReadinessService
 from gui.state.view_models import GUIDataProvider, TableColumnVM
 from gui.theme import APP_COLORS, FONT_FAMILY
 from gui.utils.ui_actions import copy_to_clipboard
@@ -16,6 +18,8 @@ class DashboardView(tk.Frame):
     def __init__(self, parent: tk.Widget, data_provider: GUIDataProvider):
         super().__init__(parent, bg=APP_COLORS["bg"])
         self.data_provider = data_provider
+        self.setup_readiness = SetupReadinessService()
+        self.setup_actions = SetupActionsService()
 
         self.action_bar = ActionBar(
             self,
@@ -30,6 +34,56 @@ class DashboardView(tk.Frame):
             enabled=True,
         )
         self.action_bar.pack(fill="x", pady=(0, 10))
+
+        self.setup_panel = tk.Frame(
+            self,
+            bg=APP_COLORS["panel"],
+            highlightthickness=1,
+            highlightbackground=APP_COLORS["border"],
+            padx=10,
+            pady=8,
+        )
+        self.setup_panel.pack(fill="x", pady=(0, 10))
+
+        setup_head = tk.Frame(self.setup_panel, bg=APP_COLORS["panel"])
+        setup_head.pack(fill="x")
+        tk.Label(
+            setup_head,
+            text="Setup Readiness",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["text"],
+            font=(FONT_FAMILY, 10, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        self.setup_status_badge = tk.Label(
+            setup_head,
+            text="checking",
+            bg=APP_COLORS["panel_alt"],
+            fg=APP_COLORS["muted"],
+            padx=8,
+            pady=2,
+            font=(FONT_FAMILY, 8, "bold"),
+        )
+        self.setup_status_badge.pack(side="right")
+        self.create_template_btn = ttk.Button(
+            setup_head,
+            text="Create Template",
+            style="Secondary.TButton",
+            command=self._on_create_template,
+        )
+        self.create_template_btn.pack(side="right", padx=(0, 8))
+
+        self.setup_status_text = tk.Label(
+            self.setup_panel,
+            text="-",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            font=(FONT_FAMILY, 9),
+            anchor="w",
+            justify="left",
+            wraplength=1000,
+        )
+        self.setup_status_text.pack(fill="x", pady=(6, 0))
 
         self.cards_frame = tk.Frame(self, bg=APP_COLORS["bg"])
         self.cards_frame.pack(fill="x")
@@ -87,6 +141,7 @@ class DashboardView(tk.Frame):
 
     def refresh(self) -> None:
         dashboard = self.data_provider.get_dashboard()
+        self._refresh_setup_status()
 
         for child in self.cards_frame.winfo_children():
             child.destroy()
@@ -139,6 +194,43 @@ class DashboardView(tk.Frame):
                 for session in dashboard.session_summary
             ]
         )
+
+    def _refresh_setup_status(self) -> None:
+        report = self.setup_readiness.run()
+        if report.ready:
+            self.create_template_btn.configure(state="disabled")
+            self.setup_status_badge.configure(
+                text="ready",
+                bg="#1f4a3b",
+                fg="#9af3ce",
+            )
+            self.setup_status_text.configure(
+                text="All setup checks passed. Job runs are allowed.",
+                fg=APP_COLORS["success"],
+            )
+            return
+
+        first = report.blockers[0] if report.blockers else "Setup is not ready."
+        remaining = max(0, len(report.blockers) - 1)
+        suffix = f" (+{remaining} more blockers)" if remaining else ""
+        self.create_template_btn.configure(state="normal")
+        self.setup_status_badge.configure(
+            text="required",
+            bg="#4e3d1c",
+            fg="#ffd693",
+        )
+        self.setup_status_text.configure(
+            text=f"{first}{suffix}",
+            fg=APP_COLORS["warning"],
+        )
+
+    def _on_create_template(self) -> None:
+        result = self.setup_actions.ensure_template()
+        if result.ok:
+            messagebox.showinfo("Template Setup", result.message)
+        else:
+            messagebox.showerror("Template Setup", result.message)
+        self.refresh()
 
     def _copy_selected_job_id(self) -> None:
         row = self.jobs_table.get_selected_row()

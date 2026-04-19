@@ -18,6 +18,7 @@ from app.jobs.service import JobService
 from app.workflows.cycle_runner import CycleRunner
 from app.workflows.job_runner import JobRunner
 from gui.services.fivesim_service import FiveSimDataService
+from gui.services.setup_readiness_service import SetupReadinessService
 
 
 ALLOWED_SESSION_TYPES = {"both", "pyrogram", "telethon"}
@@ -39,6 +40,7 @@ class JobControlService:
         self._logger = self._ensure_logger()
         self._job_service = JobService(self._logger.getChild("jobs"))
         self._fivesim_data = FiveSimDataService()
+        self._setup_readiness = SetupReadinessService(logger=self._logger.getChild("setup_readiness"))
         self._context_ready = False
         self._context_error: str | None = None
         self._job_runner: JobRunner | None = None
@@ -107,6 +109,10 @@ class JobControlService:
 
             if current.status == "running":
                 return JobControlResult(ok=False, message="A job is already running.")
+
+            setup_report = self._setup_readiness.run()
+            if not setup_report.ready:
+                return JobControlResult(ok=False, message=setup_report.to_run_block_message())
 
             country_guard = self._fivesim_data.country_proxy_guard_report_from_config(
                 require_http=self._workflow_requires_http_proxy()

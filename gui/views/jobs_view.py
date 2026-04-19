@@ -3,9 +3,11 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from gui.services.setup_actions_service import SetupActionsService
 from gui.services.job_control_service import JobControlService
 from gui.services.job_logs_service import JobLogsService
 from gui.services.preflight_service import PreflightService
+from gui.services.setup_readiness_service import SetupReadinessService
 from gui.state.view_models import GUIDataProvider, TableColumnVM
 from gui.theme import APP_COLORS, FONT_FAMILY
 from gui.utils.ui_actions import copy_to_clipboard
@@ -19,6 +21,8 @@ class JobsView(tk.Frame):
         self.data_provider = data_provider
         self.job_control = JobControlService()
         self.preflight_service = PreflightService(job_control=self.job_control)
+        self.setup_readiness = SetupReadinessService()
+        self.setup_actions = SetupActionsService()
         self.job_logs = JobLogsService()
 
         self.selected_job_id: str | None = None
@@ -70,6 +74,26 @@ class JobsView(tk.Frame):
             anchor="w",
         )
         self.current_status_text.pack(fill="x", pady=(2, 0))
+        self.setup_blocker_text = tk.Label(
+            self.current_panel,
+            text="Setup: checking...",
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            font=(FONT_FAMILY, 9),
+            anchor="w",
+            justify="left",
+            wraplength=980,
+        )
+        self.setup_blocker_text.pack(fill="x", pady=(3, 0))
+        setup_actions_row = tk.Frame(self.current_panel, bg=APP_COLORS["panel"])
+        setup_actions_row.pack(fill="x", pady=(6, 0))
+        self.create_template_btn = ttk.Button(
+            setup_actions_row,
+            text="Create Template",
+            style="Secondary.TButton",
+            command=self._create_template_from_jobs,
+        )
+        self.create_template_btn.pack(side="left")
 
         columns = [
             TableColumnVM("job_id", "Job", 220),
@@ -180,6 +204,7 @@ class JobsView(tk.Frame):
                 self.table.select_by(key="raw_job_id", value=current_id)
 
         self._refresh_current_details()
+        self._refresh_setup_status()
         self._refresh_log_view()
 
     def _refresh_current_details(self) -> None:
@@ -214,6 +239,32 @@ class JobsView(tk.Frame):
         if last_error:
             status_text = f"{status_text} | Last error: {last_error}"
         self.current_status_text.configure(text=status_text)
+
+    def _refresh_setup_status(self) -> None:
+        report = self.setup_readiness.run()
+        if report.ready:
+            self.create_template_btn.configure(state="disabled")
+            self.setup_blocker_text.configure(
+                text="Setup: Ready",
+                fg=APP_COLORS["success"],
+            )
+            return
+        first = report.blockers[0] if report.blockers else "Setup is not ready."
+        remaining = max(0, len(report.blockers) - 1)
+        suffix = f" (+{remaining} more blockers)" if remaining else ""
+        self.create_template_btn.configure(state="normal")
+        self.setup_blocker_text.configure(
+            text=f"Setup Required: {first}{suffix}",
+            fg=APP_COLORS["warning"],
+        )
+
+    def _create_template_from_jobs(self) -> None:
+        result = self.setup_actions.ensure_template()
+        if result.ok:
+            messagebox.showinfo("Template Setup", result.message)
+        else:
+            messagebox.showerror("Template Setup", result.message)
+        self.refresh()
 
     def _refresh_log_view(self) -> None:
         target_job_id = self.selected_job_id

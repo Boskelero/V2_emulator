@@ -8,6 +8,7 @@ from app.features.fivesim.service import FiveSimService
 from gui.services.fivesim_service import FiveSimDataService
 from gui.services.job_control_service import ALLOWED_SESSION_TYPES, JobControlService
 from gui.services.proxies_service import ProxiesDataService
+from gui.services.setup_readiness_service import SetupReadinessService
 
 
 @dataclass(frozen=True)
@@ -23,11 +24,19 @@ class PreflightService:
         self.job_control = job_control or JobControlService()
         self.proxies = ProxiesDataService()
         self.fivesim = FiveSimDataService()
+        self.setup_readiness = SetupReadinessService()
 
     def run(self, *, job_id: str | None = None) -> PreflightReport:
         blockers: list[str] = []
         warnings: list[str] = []
         checks: list[str] = []
+
+        setup_report = self.setup_readiness.run()
+        if setup_report.ready:
+            checks.append("Setup readiness: ready.")
+        else:
+            blockers.extend(setup_report.blockers)
+        warnings.extend(setup_report.warnings)
 
         if self.job_control.is_running():
             blockers.append("Another job is already running.")
