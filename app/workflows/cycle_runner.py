@@ -1215,6 +1215,21 @@ class CycleRunner:
         """
         phone_key = self._current_phone_key()
         local_logger = self.logger.getChild("my_telegram.proxied_browser")
+        selected_headless_proxy_line: Optional[str] = None
+
+        def _capture_headless_proxy(proxy_line: str) -> None:
+            nonlocal selected_headless_proxy_line
+            line = str(proxy_line or "").strip()
+            if not line:
+                return
+            selected_headless_proxy_line = line
+            host, port = line.split(":", 2)[:2] if ":" in line else (line, "")
+            self.logger.info(
+                "main_flow_proxy_selected_for_headless host=%s port=%s",
+                host or "unknown",
+                port or "unknown",
+            )
+
         self.logger.info("Switching to proxied HTTP my.telegram flow")
         self._prepare_telegram_for_mytelegram_code_fetch(
             backend=backend,
@@ -1228,6 +1243,7 @@ class CycleRunner:
             serial=serial,
             logger=local_logger,
             headless=True,
+            on_proxy_selected=_capture_headless_proxy,
         )
         self.logger.info("mytelegram_headless_result ok=%s reason=%s", headless_ok, headless_reason or "none")
         if headless_ok:
@@ -1237,6 +1253,9 @@ class CycleRunner:
 
         mytg_attempt_ok = bool(headless_ok)
         mytg_reason = headless_reason
+        debug_attempted = False
+        debug_ok_result: Optional[bool] = None
+        debug_reason_result: Optional[str] = None
 
         readiness = self._current_mytelegram_readiness()
         configured = bool(readiness.get("configured"))
@@ -1264,6 +1283,7 @@ class CycleRunner:
                 self.logger.info("mytelegram_rate_limited_credentials_missing_preserve_partial")
                 self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
             elif self._is_mytg_debug_fallback_reason(headless_reason):
+                debug_attempted = True
                 if self._is_mytg_debug_fallback_cooldown_reason(headless_reason):
                     wait_seconds = random.randint(180, 420)
                     self.logger.info(
@@ -1271,20 +1291,36 @@ class CycleRunner:
                         headless_reason or "unknown",
                         wait_seconds,
                     )
-                    time.sleep(wait_seconds)
+                    self._log_debug_fallback_wait(reason=headless_reason, wait_seconds=wait_seconds)
                     self.logger.info(
                         "mytelegram_debug_fallback_cooldown_done reason=%s",
                         headless_reason or "unknown",
                     )
                 self.logger.info("mytelegram_debug_fallback_start reason=%s", headless_reason or "unknown")
-                debug_ok, debug_reason = run_proxied_mytelegram_debug_flow(
-                    backend=backend,
-                    instance_name=runtime_name,
-                    adb=backend.adb if backend else None,
-                    serial=serial,
-                    logger=local_logger,
-                )
+                debug_ok = False
+                debug_reason: str | None = "same_proxy_unavailable"
+                if selected_headless_proxy_line:
+                    host, port = selected_headless_proxy_line.split(":", 2)[:2] if ":" in selected_headless_proxy_line else (selected_headless_proxy_line, "")
+                    self.logger.info("main_flow_same_proxy_fallback_enabled")
+                    self.logger.info(
+                        "main_flow_proxy_reuse_for_debug_fallback host=%s port=%s",
+                        host or "unknown",
+                        port or "unknown",
+                    )
+                    debug_ok, debug_reason = run_proxied_mytelegram_debug_flow(
+                        backend=backend,
+                        instance_name=runtime_name,
+                        adb=backend.adb if backend else None,
+                        serial=serial,
+                        logger=local_logger,
+                        preferred_proxy_line=selected_headless_proxy_line,
+                    )
+                else:
+                    self.logger.warning("main_flow_same_proxy_fallback_unavailable reason=headless_proxy_not_captured")
+                    self.logger.info("mytelegram_debug_fallback_skipped reason=same_proxy_unavailable")
                 self.logger.info("mytelegram_debug_fallback_result ok=%s reason=%s", debug_ok, debug_reason or "none")
+                debug_ok_result = bool(debug_ok)
+                debug_reason_result = debug_reason
                 mytg_attempt_ok = mytg_attempt_ok or bool(debug_ok)
                 if debug_reason:
                     mytg_reason = debug_reason
@@ -1309,6 +1345,20 @@ class CycleRunner:
                     self.logger.info("mytelegram_debug_fallback_skipped reason=credentials_missing_after_debug")
             else:
                 self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
+
+        self.logger.info(
+            "main_flow_mytg_phase_summary headless_ok=%s headless_reason=%s debug_attempted=%s debug_ok=%s debug_reason=%s configured=%s api_id_present=%s api_hash_present=%s creation_status=%s creation_reason=%s",
+            bool(headless_ok),
+            headless_reason or "none",
+            debug_attempted,
+            debug_ok_result if debug_ok_result is not None else "n/a",
+            debug_reason_result or "none",
+            configured,
+            api_id_present,
+            api_hash_present,
+            creation_status or "none",
+            creation_reason or "none",
+        )
 
         session_type = self._current_session_type()
         self.logger.info("session_build_mode=%s", session_type)
@@ -1381,63 +1431,91 @@ class CycleRunner:
             self.logger.warning("mytelegram_login_ok_api_missing")
             self.logger.info("session_build_skipped_missing_api_credentials")
 
+        saved_state: Optional[str] = None
+        saved_partial_reason: Optional[str] = None
+        saved_rescue_needed: Optional[bool] = None
         if phone_key:
             if not configured and not mytg_attempt_ok:
+                saved_state = "MYTG_PENDING"
+                saved_partial_reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
+                saved_rescue_needed = True
                 update_account_record(
                     phone_key,
                     {
-                        "state": "MYTG_PENDING",
+                        "state": saved_state,
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": f"local_browser_failed:{mytg_reason or 'unknown'}",
-                        "rescue_needed": True,
+                        "partial_reason": saved_partial_reason,
+                        "rescue_needed": saved_rescue_needed,
                         "final_status": None,
                         "telegram": {"logged_in": True},
                         "my_telegram": {"configured": False},
                     },
                 )
             elif not configured:
+                saved_state = "MYTG_API_FORM_PENDING"
+                saved_partial_reason = "mytelegram_api_missing"
+                saved_rescue_needed = True
                 update_account_record(
                     phone_key,
                     {
-                        "state": "MYTG_API_FORM_PENDING",
+                        "state": saved_state,
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": "mytelegram_api_missing",
-                        "rescue_needed": True,
+                        "partial_reason": saved_partial_reason,
+                        "rescue_needed": saved_rescue_needed,
                         "final_status": None,
                         "telegram": {"logged_in": True},
                         "my_telegram": {"configured": False},
                     },
                 )
             elif session_ok and session_string:
+                saved_state = "COMPLETE"
+                saved_partial_reason = None
+                saved_rescue_needed = False
                 update_account_record(
                     phone_key,
                     {
-                        "state": "COMPLETE",
+                        "state": saved_state,
                         "final_status": "COMPLETE",
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": None,
-                        "rescue_needed": False,
+                        "partial_reason": saved_partial_reason,
+                        "rescue_needed": saved_rescue_needed,
                         "telegram": {"logged_in": True},
                         "my_telegram": {"configured": True},
                     },
                 )
             else:
+                saved_state = "SESSION_PENDING"
+                saved_partial_reason = session_reason or "session_not_generated"
+                saved_rescue_needed = True
                 update_account_record(
                     phone_key,
                     {
-                        "state": "SESSION_PENDING",
+                        "state": saved_state,
                         "preserve": True,
                         "runtime_name": runtime_name,
-                        "partial_reason": session_reason or "session_not_generated",
-                        "rescue_needed": True,
+                        "partial_reason": saved_partial_reason,
+                        "rescue_needed": saved_rescue_needed,
                         "final_status": None,
                         "telegram": {"logged_in": True},
                         "my_telegram": {"configured": True},
                     },
                 )
+        if saved_state in {"MYTG_PENDING", "MYTG_API_FORM_PENDING", "SESSION_PENDING"}:
+            self.logger.info(
+                "main_flow_partial_state_saved state=%s partial_reason=%s rescue_needed=%s",
+                saved_state,
+                saved_partial_reason or "none",
+                bool(saved_rescue_needed),
+            )
+            if runtime_name:
+                self.logger.info("main_flow_runtime_preserved runtime=%s", runtime_name)
+            if saved_rescue_needed:
+                self.logger.info("main_flow_rescue_available")
+        elif saved_state == "COMPLETE":
+            self.logger.info("main_flow_account_state_saved state=COMPLETE rescue_needed=false")
 
         if configured and session_ok and session_string:
             self.logger.info("final_success_clear_chats_start")
@@ -1478,6 +1556,10 @@ class CycleRunner:
             except Exception as exc:
                 self.logger.warning("final_success_account_move_failed reason=%s", f"exception:{exc}")
 
+            self.logger.info(
+                "main_flow_result status=success reason=%s account_state=COMPLETE partial_reason=none preserve_runtime=true rescue_needed=false",
+                f"{session_type}_session_complete",
+            )
             return CycleResult(
                 status="success",
                 reason=f"{session_type}_session_complete",
@@ -1507,6 +1589,12 @@ class CycleRunner:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
             account_state = "SESSION_PENDING"
             partial_reason = (session_reason or "session_not_generated")
+        self.logger.info(
+            "main_flow_result status=partial reason=%s account_state=%s partial_reason=%s preserve_runtime=true rescue_needed=true",
+            reason,
+            account_state,
+            partial_reason,
+        )
         return CycleResult(
             status="partial",
             reason=reason,
@@ -1523,6 +1611,26 @@ class CycleRunner:
             session_ready=False,
             mytelegram_ready=configured,
         )
+
+    def _log_debug_fallback_wait(self, *, reason: str | None, wait_seconds: int, tick_seconds: int = 30) -> None:
+        total = max(int(wait_seconds), 0)
+        self.logger.info(
+            "main_flow_debug_fallback_wait_started reason=%s wait_seconds=%s",
+            reason or "unknown",
+            total,
+        )
+        remaining = total
+        while remaining > 0:
+            sleep_for = tick_seconds if remaining > tick_seconds else remaining
+            time.sleep(sleep_for)
+            remaining -= sleep_for
+            if remaining > 0:
+                self.logger.info(
+                    "main_flow_debug_fallback_wait_remaining seconds=%s reason=%s",
+                    remaining,
+                    reason or "unknown",
+                )
+        self.logger.info("main_flow_debug_fallback_wait_finished reason=%s", reason or "unknown")
 
     def _current_phone_key(self) -> Optional[str]:
         try:

@@ -110,8 +110,8 @@ class JobsView(tk.Frame):
             TableColumnVM("stop_reason", "Stop Reason", 140),
             TableColumnVM("updated_at", "Updated", 170),
         ]
-        self.table = TablePanel(self, "Job Queue and History", columns=columns, height=10)
-        self.table.pack(fill="both", expand=True)
+        self.table = TablePanel(self, "Job Queue and History", columns=columns, height=7)
+        self.table.pack(fill="x", expand=False, pady=(0, 8))
         self.table.tree.bind("<<TreeviewSelect>>", lambda _event: self._on_selected_job_changed())
 
         self.log_panel = tk.Frame(
@@ -122,7 +122,7 @@ class JobsView(tk.Frame):
             padx=10,
             pady=10,
         )
-        self.log_panel.pack(fill="both", expand=True, pady=(10, 0))
+        self.log_panel.pack(fill="both", expand=True, pady=(0, 0))
 
         log_top = tk.Frame(self.log_panel, bg=APP_COLORS["panel"])
         log_top.pack(fill="x")
@@ -146,7 +146,7 @@ class JobsView(tk.Frame):
 
         self.log_text = tk.Text(
             self.log_panel,
-            height=12,
+            height=14,
             bg=APP_COLORS["panel_alt"],
             fg=APP_COLORS["text"],
             insertbackground=APP_COLORS["text"],

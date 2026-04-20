@@ -11,6 +11,8 @@ from app.features.emulator.models import DeviceInstance
 from app.adb.client import ADBClient
 from app.features.emulator.base import DeviceBackend
 
+_LOGGED_LDCONSOLE_PATHS: Set[str] = set()
+
 
 class LDPlayerBackend(DeviceBackend):
     """Adapter for LDPlayer instances via ldconsole.exe + ADB."""
@@ -477,7 +479,10 @@ class LDPlayerBackend(DeviceBackend):
 
         for path in candidates:
             if path.exists():
-                self.logger.info("Using ldconsole at %s", path)
+                path_key = str(path)
+                if path_key not in _LOGGED_LDCONSOLE_PATHS:
+                    self.logger.info("Using ldconsole at %s", path)
+                    _LOGGED_LDCONSOLE_PATHS.add(path_key)
                 return path
 
         msg = (

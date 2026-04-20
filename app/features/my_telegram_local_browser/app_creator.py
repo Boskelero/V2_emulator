@@ -172,6 +172,7 @@ def create_or_extract_app_credentials(
     logger=None,
     max_attempts: int = 3,
     phone_key: str | None = None,
+    humanized_pacing: bool = False,
 ) -> tuple[bool, Optional[dict], Optional[str]]:
     initial_state = _snapshot_apps_page(page)
     _log_apps_page_state(initial_state, logger=logger, prefix="mytelegram_apps_initial_state")
@@ -190,11 +191,20 @@ def create_or_extract_app_credentials(
     attempt_limit = max(1, int(max_attempts or 1))
     used_short_names: set[str] = set()
     last_reason: Optional[str] = None
+    if humanized_pacing and logger:
+        logger.info("mytelegram_app_create_humanized_pacing_enabled")
 
     for attempt in range(1, attempt_limit + 1):
         retry_after_server_error = attempt > 1 and last_reason == "app_creation_server_generic_error"
         if retry_after_server_error:
             _refresh_apps_page_for_retry(page, logger=logger, attempt=attempt)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.55,
+            max_seconds=1.45,
+            logger=logger,
+            stage="before_app_form_fill",
+        )
         app_title, short_name = _generate_unique_app_names(used_short_names)
         app_url = _build_app_url_for_attempt(short_name, attempt=attempt)
         app_description = "Android client integration"
@@ -215,6 +225,13 @@ def create_or_extract_app_credentials(
             logger=logger,
         ):
             return _app_creation_failure(page, reason="app_title_field_missing", logger=logger, phone_key=phone_key)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.30,
+            max_seconds=0.85,
+            logger=logger,
+            stage="after_app_title_fill",
+        )
 
         if not _fill_first_visible(
             page,
@@ -223,6 +240,13 @@ def create_or_extract_app_credentials(
             logger=logger,
         ):
             return _app_creation_failure(page, reason="app_short_name_field_missing", logger=logger, phone_key=phone_key)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.30,
+            max_seconds=0.90,
+            logger=logger,
+            stage="after_app_short_name_fill",
+        )
 
         if not _fill_first_visible(
             page,
@@ -236,6 +260,13 @@ def create_or_extract_app_credentials(
             logger=logger,
         ):
             return _app_creation_failure(page, reason="app_url_field_missing", logger=logger, phone_key=phone_key)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.35,
+            max_seconds=1.00,
+            logger=logger,
+            stage="after_app_url_fill",
+        )
 
         if not _fill_first_visible(
             page,
@@ -249,6 +280,13 @@ def create_or_extract_app_credentials(
             logger=logger,
         ):
             return _app_creation_failure(page, reason="app_description_field_missing", logger=logger, phone_key=phone_key)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.35,
+            max_seconds=1.10,
+            logger=logger,
+            stage="after_app_description_fill",
+        )
 
         if not _field_matches_any_selector(page, ["input[name='app_title']", "input#app_title"], app_title):
             if logger:
@@ -322,6 +360,13 @@ def create_or_extract_app_credentials(
                 logger.info("mytelegram_app_creation_retry_server_error_backoff attempt=%s sleep_seconds=0.8", attempt)
             time.sleep(0.8)
 
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=0.65,
+            max_seconds=1.55,
+            logger=logger,
+            stage="before_create_application_click",
+        )
         _scroll_create_application_button_into_view(page, logger=logger)
         clicked = _click_create_application_button(page, logger=logger)
         if not clicked:
@@ -329,7 +374,10 @@ def create_or_extract_app_credentials(
         if logger:
             logger.info("mytelegram_create_application_submit_clicked attempt=%s url=%s", attempt, _safe_page_url(page))
 
-        time.sleep(1.1)
+        post_submit_wait = random.uniform(1.2, 2.4) if humanized_pacing else 1.1
+        if logger and humanized_pacing:
+            logger.info("mytelegram_humanized_pause stage=post_submit_click sleep_seconds=%.2f", post_submit_wait)
+        time.sleep(post_submit_wait)
         submit_state = _inspect_submit_progress(
             page,
             pre_submit_snapshot=pre_submit_snapshot,
@@ -355,8 +403,18 @@ def create_or_extract_app_credentials(
             if logger:
                 logger.info("mytelegram_create_application_js_fallback attempt=%s", attempt)
             _ensure_create_application_submit_debug_tracking(page, logger=logger)
+            _humanized_pause(
+                enabled=humanized_pacing,
+                min_seconds=0.45,
+                max_seconds=1.10,
+                logger=logger,
+                stage="before_js_submit_fallback",
+            )
             _fallback_submit_create_application(page, logger=logger)
-            time.sleep(1.1)
+            post_js_wait = random.uniform(1.1, 2.0) if humanized_pacing else 1.1
+            if logger and humanized_pacing:
+                logger.info("mytelegram_humanized_pause stage=post_js_submit_fallback sleep_seconds=%.2f", post_js_wait)
+            time.sleep(post_js_wait)
             submit_state = _inspect_submit_progress(
                 page,
                 pre_submit_snapshot=pre_submit_snapshot,
@@ -380,8 +438,18 @@ def create_or_extract_app_credentials(
             ):
                 if logger:
                     logger.info("mytelegram_create_application_dom_click_fallback attempt=%s", attempt)
+                _humanized_pause(
+                    enabled=humanized_pacing,
+                    min_seconds=0.45,
+                    max_seconds=1.15,
+                    logger=logger,
+                    stage="before_dom_click_submit_fallback",
+                )
                 _fallback_dom_click_create_application_button(page, logger=logger)
-                time.sleep(1.1)
+                post_dom_wait = random.uniform(1.1, 2.0) if humanized_pacing else 1.1
+                if logger and humanized_pacing:
+                    logger.info("mytelegram_humanized_pause stage=post_dom_click_submit_fallback sleep_seconds=%.2f", post_dom_wait)
+                time.sleep(post_dom_wait)
                 submit_state = _inspect_submit_progress(
                     page,
                     pre_submit_snapshot=pre_submit_snapshot,
@@ -409,7 +477,8 @@ def create_or_extract_app_credentials(
                 break
             if submit_state.get("reason") in {"app_creation_submit_button_disabled", "app_creation_submit_platform_not_applied"}:
                 break
-            time.sleep(1.0)
+            wait_tick = random.uniform(1.0, 1.8) if humanized_pacing else 1.0
+            time.sleep(wait_tick)
             submit_state = _inspect_submit_progress(
                 page,
                 pre_submit_snapshot=pre_submit_snapshot,
@@ -768,13 +837,26 @@ def _build_app_url_for_attempt(short_name: str, *, attempt: int) -> str:
     safe_short = "".join(ch for ch in str(short_name or "").lower() if ch.isalnum() or ch == "-").strip("-")
     if not safe_short:
         safe_short = "appclient"
-    patterns = [
-        f"https://{safe_short}.example.org",
-        f"https://app-{safe_short}.example.net",
-        f"https://www.{safe_short}.site",
+    token = "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(3))
+    domains = ["example.org", "example.net", "example.com", "example.co"]
+    subdomains = [
+        safe_short[:22],
+        f"{safe_short[:16]}-{token}",
+        f"app-{safe_short[:14]}",
+        f"client-{safe_short[:12]}-{token}",
     ]
-    idx = (max(1, int(attempt or 1)) - 1) % len(patterns)
-    return patterns[idx]
+    paths = [
+        "",
+        "/android",
+        "/mobile",
+        "/client",
+        f"/v{max(1, int(attempt or 1))}",
+        f"/build/{token}",
+    ]
+    sub = random.choice(subdomains).strip("-")
+    domain = random.choice(domains)
+    path = random.choice(paths)
+    return f"https://{sub}.{domain}{path}"
 
 
 def _refresh_apps_page_for_retry(page: Any, *, logger=None, attempt: int) -> None:
@@ -2542,6 +2624,26 @@ def _generate_app_names() -> tuple[str, str]:
         "atlas",
         "vector",
         "pulse",
+        "aurora",
+        "cinder",
+        "ember",
+        "zenith",
+        "apex",
+        "rift",
+        "stride",
+        "vivid",
+    ]
+    middle = [
+        "core",
+        "node",
+        "flow",
+        "sync",
+        "loop",
+        "beam",
+        "stack",
+        "mesh",
+        "spark",
+        "wave",
     ]
     right = [
         "forge",
@@ -2552,10 +2654,50 @@ def _generate_app_names() -> tuple[str, str]:
         "relay",
         "scope",
         "link",
+        "vault",
+        "pilot",
+        "dock",
+        "nexus",
     ]
     a = random.choice(left)
+    m = random.choice(middle)
     b = random.choice(right)
-    suffix = random.randint(10, 99)
-    title = f"{a.capitalize()}{b.capitalize()}{suffix}"
-    short = f"{a}{b}{suffix}"
+    token = "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(random.randint(3, 5)))
+
+    title_variants = [
+        f"{a.capitalize()} {b.capitalize()}",
+        f"{a.capitalize()}{b.capitalize()} {token.upper()}",
+        f"{a.capitalize()} {m.capitalize()} {b.capitalize()}",
+        f"{a.capitalize()} {b.capitalize()} {random.randint(2, 999)}",
+    ]
+    title = random.choice(title_variants)
+    if random.random() < 0.45:
+        title = f"{title} {random.randint(1, 99)}"
+    title = re.sub(r"\s+", " ", title).strip()
+
+    short_variants = [
+        f"{a}{b}{token}",
+        f"{a}{m}{b}{token[:3]}",
+        f"{a[:4]}{b[:4]}{token}{random.randint(10, 99)}",
+        f"{a}{b}{random.randint(100, 9999)}",
+    ]
+    short = "".join(ch for ch in random.choice(short_variants).lower() if ch.isalnum())
+    if len(short) < 5:
+        short = f"{short}app{random.randint(10, 99)}"
     return title[:24], short[:20]
+
+
+def _humanized_pause(
+    *,
+    enabled: bool,
+    min_seconds: float,
+    max_seconds: float,
+    logger=None,
+    stage: str,
+) -> None:
+    if not enabled:
+        return
+    wait_seconds = random.uniform(min_seconds, max_seconds)
+    if logger:
+        logger.info("mytelegram_humanized_pause stage=%s sleep_seconds=%.2f", stage, wait_seconds)
+    time.sleep(wait_seconds)

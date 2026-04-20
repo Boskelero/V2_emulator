@@ -5,8 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.features.my_telegram_local_browser.controller import (
-    run_local_browser_create_api_flow,
-    run_local_browser_login_flow,
+    run_proxied_mytelegram_full_flow,
 )
 from app.features.session.controller import build_session
 from app.features.fivesim.storage import update_account_record
@@ -14,11 +13,7 @@ from app.features.fivesim.storage import update_account_record
 
 PARTIAL_STATES = {"MYTG_PENDING", "MYTG_API_FORM_PENDING", "SESSION_PENDING"}
 ACCOUNTS_ACTIVE_DIR = Path("data/accounts/active")
-COOLDOWN_MAP = {
-    "short_retry": ("cooldown_60m", 60 * 60),
-    "cooldown_60m": ("cooldown_23h", 23 * 60 * 60),
-    "cooldown_23h": ("cooldown_23h", 23 * 60 * 60),
-}
+RESCUE_ADAPTIVE_MINUTES = (60, 180, 720)
 
 
 class RescueMenu:
@@ -121,11 +116,12 @@ class RescueMenu:
         for data in ready_items:
             self._retry_account(data, force=False)
 
-    def _retry_account(self, data, force: bool):
+    def _retry_account(self, data, force: bool, rescue_mode: str = "headless"):
         phone_key = data.get("phone_key")
         state = data.get("state")
         runtime_name = data.get("runtime_name")
         mt = data.get("my_telegram") or {}
+        mode = "visible" if str(rescue_mode or "").strip().lower() == "visible" else "headless"
         if not force and not self._is_ready(mt):
             print(
                 f"Account {phone_key} is in cooldown until {mt.get('cooldown_until')}. Next method: {mt.get('next_retry_method')}"
@@ -144,8 +140,8 @@ class RescueMenu:
             return
 
         state_handlers = {
-            "MYTG_API_FORM_PENDING": self._handle_api_form,
-            "MYTG_PENDING": self._handle_mytg_login,
+            "MYTG_API_FORM_PENDING": self._handle_mytg_proxied,
+            "MYTG_PENDING": self._handle_mytg_proxied,
             "SESSION_PENDING": self._handle_session_build,
         }
         handler = state_handlers.get(state)
@@ -153,31 +149,40 @@ class RescueMenu:
             print(f"No handler for state {state}")
             return
 
-        print(f"Retrying account {phone_key} (state={state})...")
-        handler(data, backend, runtime_name, serial)
+        print(f"Retrying account {phone_key} (state={state}, mode={mode})...")
+        if state in {"MYTG_API_FORM_PENDING", "MYTG_PENDING"}:
+            handler(data, backend, runtime_name, serial, rescue_mode=mode)
+        else:
+            handler(data, backend, runtime_name, serial)
 
     # Handlers -----------------------------------------------------------
-    def _handle_api_form(self, data, backend, runtime_name, serial):
-        logger = self.parent.logger.getChild("rescue.api_form")
-        ok, reason = run_local_browser_create_api_flow(
-            backend=backend,
-            instance_name=runtime_name,
-            adb=backend.adb,
-            serial=serial,
-            logger=logger,
-        )
-        self._post_rescue_result(data, ok, reason or "api_form_failed")
+    def _handle_mytg_proxied(self, data, backend, runtime_name, serial, rescue_mode: str = "headless"):
+        logger = self.parent.logger.getChild("rescue.mytg.proxied")
+        phone_key = str(data.get("phone_key") or "").strip()
+        mode = "visible" if str(rescue_mode or "").strip().lower() == "visible" else "headless"
+        logger.info("rescue_mode=%s", mode)
+        if mode == "visible":
+            logger.info("rescue_visible_browser_requested")
+        excluded_lines = set(_load_failed_http_proxy_blacklist(data))
 
-    def _handle_mytg_login(self, data, backend, runtime_name, serial):
-        logger = self.parent.logger.getChild("rescue.mytg")
-        ok, reason = run_local_browser_login_flow(
+        def _blacklist_proxy_line(proxy_line: str) -> None:
+            if not phone_key:
+                return
+            _append_failed_http_proxy_line(phone_key=phone_key, proxy_line=proxy_line, logger=logger)
+            excluded_lines.add(str(proxy_line or "").strip())
+
+        ok, reason = run_proxied_mytelegram_full_flow(
             backend=backend,
             instance_name=runtime_name,
             adb=backend.adb,
             serial=serial,
             logger=logger,
+            headless=(mode != "visible"),
+            strict_rescue_mode=True,
+            excluded_proxy_lines=excluded_lines,
+            on_proxy_blacklist=_blacklist_proxy_line,
         )
-        self._post_rescue_result(data, ok, reason or "mytg_login_failed")
+        self._post_rescue_result(data, ok, reason or "mytg_proxied_rescue_failed")
 
     def _handle_session_build(self, data, backend, runtime_name, serial):
         logger = self.parent.logger.getChild("rescue.session")
@@ -218,23 +223,124 @@ class RescueMenu:
 
 
 def _increment_cooldown(phone_key: str, mt_block: dict, failure_reason: str):
-    stage = mt_block.get("cooldown_stage") or "short_retry"
-    next_stage, seconds = COOLDOWN_MAP.get(stage, ("cooldown_60m", 60 * 60))
+    account_data = _load_active_account_json(phone_key)
+    failure_count = _get_rescue_failure_count_total(account_data) + 1
+    adaptive_minutes_applied = _adaptive_minutes_for_count(failure_count)
+    seconds = adaptive_minutes_applied * 60
+    next_stage = _rescue_cooldown_stage_for_minutes(adaptive_minutes_applied)
+    failure_token = str(failure_reason or "").strip().lower()
     now = datetime.now(timezone.utc)
     until = now + timedelta(seconds=seconds)
-    update_account_record(
-        phone_key,
-        {
-            "state": "MYTG_API_FORM_PENDING",
-            "partial_reason": failure_reason,
-            "preserve": True,
-            "rescue_needed": True,
-            "my_telegram": {
-                "cooldown_until": until.isoformat(),
-                "cooldown_stage": next_stage,
-                "next_retry_method": "local_browser",
-                "last_error": failure_reason,
-                "last_retry_at": now.isoformat(),
+    patch = {
+        "state": "MYTG_API_FORM_PENDING",
+        "partial_reason": failure_reason,
+        "preserve": True,
+        "rescue_needed": True,
+        "my_telegram": {
+            "cooldown_until": until.isoformat(),
+            "cooldown_stage": next_stage,
+            "next_retry_method": "proxied_browser",
+            "last_error": failure_reason,
+            "last_retry_at": now.isoformat(),
+            "rescue": {
+                "failure_count_total": failure_count,
+                "adaptive_cooldown_minutes": adaptive_minutes_applied,
+                "adaptive_cooldown_policy": "60_180_720",
+                "adaptive_last_failure_reason": failure_token,
+                "adaptive_last_applied_at": now.isoformat(),
             },
         },
+    }
+    update_account_record(phone_key, patch)
+
+
+def _load_active_account_json(phone_key: str) -> dict:
+    key = str(phone_key or "").strip()
+    if not key:
+        return {}
+    path = ACCOUNTS_ACTIVE_DIR / f"{key}.json"
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _get_rescue_failure_count_total(payload: dict) -> int:
+    mytg = payload.get("my_telegram") if isinstance(payload.get("my_telegram"), dict) else {}
+    rescue = mytg.get("rescue") if isinstance(mytg.get("rescue"), dict) else {}
+    raw = rescue.get("failure_count_total")
+    try:
+        value = int(raw)
+    except Exception:
+        return 0
+    return value if value > 0 else 0
+
+
+def _adaptive_minutes_for_count(count: int) -> int:
+    if count <= 1:
+        return RESCUE_ADAPTIVE_MINUTES[0]
+    if count == 2:
+        return RESCUE_ADAPTIVE_MINUTES[1]
+    return RESCUE_ADAPTIVE_MINUTES[2]
+
+
+def _rescue_cooldown_stage_for_minutes(minutes: int) -> str:
+    if minutes <= RESCUE_ADAPTIVE_MINUTES[0]:
+        return "cooldown_60m"
+    if minutes <= RESCUE_ADAPTIVE_MINUTES[1]:
+        return "cooldown_180m"
+    return "cooldown_720m"
+
+
+def _load_failed_http_proxy_blacklist(data: dict) -> list[str]:
+    mytg = data.get("my_telegram") if isinstance(data.get("my_telegram"), dict) else {}
+    rescue = mytg.get("rescue") if isinstance(mytg.get("rescue"), dict) else {}
+    values = rescue.get("failed_http_proxy_lines")
+    if not isinstance(values, list):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        line = str(item or "").strip()
+        if not line or line in seen:
+            continue
+        seen.add(line)
+        cleaned.append(line)
+    return cleaned
+
+
+def _append_failed_http_proxy_line(*, phone_key: str, proxy_line: str, logger=None) -> None:
+    target = str(proxy_line or "").strip()
+    key = str(phone_key or "").strip()
+    if not target or not key:
+        return
+    path = ACCOUNTS_ACTIVE_DIR / f"{key}.json"
+    if not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    existing = _load_failed_http_proxy_blacklist(payload)
+    if target in existing:
+        return
+    existing.append(target)
+    # Keep blacklist lightweight; most recent 200 entries are enough.
+    existing = existing[-200:]
+    update_account_record(
+        key,
+        {
+            "my_telegram": {
+                "rescue": {
+                    "failed_http_proxy_lines": existing,
+                }
+            }
+        },
     )
+    if logger:
+        logger.info("rescue_http_proxy_blacklisted line=%s", target)

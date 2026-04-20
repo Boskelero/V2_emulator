@@ -9,6 +9,7 @@ from app.core.config import ADBConfig
 
 # Preferred default path for this workstation (falls back if PATH missing)
 DEFAULT_ADB_PATH = Path(r"C:\Users\boske\AppData\Local\Android\Sdk\platform-tools\adb.exe")
+_LOGGED_ADB_PATHS: set[str] = set()
 
 
 def resolve_adb_path(configured: str | Path | None = None, logger=None) -> Path:
@@ -79,7 +80,10 @@ def resolve_adb_path(configured: str | Path | None = None, logger=None) -> Path:
 
     for path in candidates:
         if path and path.exists():
-            _log("info", "Using adb at %s", path)
+            path_key = str(path)
+            if path_key not in _LOGGED_ADB_PATHS:
+                _log("info", "Using adb at %s", path)
+                _LOGGED_ADB_PATHS.add(path_key)
             return path
 
     msg = (

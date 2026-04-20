@@ -5,7 +5,8 @@ import random
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
+import urllib.request
 
 from app.features.proxy.country_match import (
     extract_proxy_country_code,
@@ -410,7 +411,12 @@ def load_random_http_proxy(*, logger=None) -> tuple[Optional[dict[str, str]], Op
     return proxy_config, reason
 
 
-def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, str]], Optional[str], Optional[str]]:
+def _load_random_http_proxy_entry(
+    *,
+    logger=None,
+    excluded_proxy_lines: Optional[set[str]] = None,
+    rescue_strict_mode: bool = False,
+) -> tuple[Optional[dict[str, str]], Optional[str], Optional[str]]:
     try:
         raw_lines = HTTP_PROXY_LIST_PATH.read_text(encoding="utf-8").splitlines()
     except Exception:
@@ -420,10 +426,18 @@ def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, st
     if not lines:
         return None, None, "http_proxy_list_empty"
 
+    excluded = {str(item or "").strip() for item in (excluded_proxy_lines or set()) if str(item or "").strip()}
+
     selected_country, expected_code = resolve_runtime_country_selection()
     if logger:
         logger.info(
             "runtime_country_selection selected_country=%s expected_code=%s",
+            selected_country or "-",
+            expected_code or "-",
+        )
+    if rescue_strict_mode and logger:
+        logger.info(
+            "rescue_proxied_http_selection selected_country=%s expected_code=%s",
             selected_country or "-",
             expected_code or "-",
         )
@@ -434,6 +448,8 @@ def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, st
 
     matching_candidates: list[tuple[str, dict[str, str], str]] = []
     for line in lines:
+        if excluded and line in excluded:
+            continue
         country_code = extract_proxy_country_code(line)
         if country_code != expected_code:
             continue
@@ -446,9 +462,13 @@ def _load_random_http_proxy_entry(*, logger=None) -> tuple[Optional[dict[str, st
 
     if logger:
         logger.info("http_matching_candidates count=%s", len(matching_candidates))
+    if rescue_strict_mode and logger:
+        logger.info("rescue_http_matching_candidates count=%s", len(matching_candidates))
     if not matching_candidates:
         if logger:
             logger.warning("no_matching_country_http_proxy")
+            if rescue_strict_mode:
+                logger.warning("rescue_blocked_no_matching_http_proxy")
         return None, None, "no_matching_country_http_proxy"
 
     selected, proxy_config, selected_country_code = random.choice(matching_candidates)
@@ -538,6 +558,27 @@ def _should_remove_proxy_on_failure(reason: str | None) -> bool:
     return bool(reason and reason in HTTP_PROXY_REMOVAL_REASONS)
 
 
+def _should_blacklist_proxy_on_rescue(reason: str | None) -> bool:
+    token = str(reason or "").strip().lower()
+    if not token:
+        return False
+    if token in {
+        "proxy_matches_host_ip",
+        "proxy_host_ip_unavailable",
+    }:
+        return True
+    return _should_remove_proxy_on_failure(token)
+
+
+def _host_public_ip_quiet(timeout: int = 8) -> Optional[str]:
+    try:
+        with urllib.request.urlopen(MYTELEGRAM_PROXY_PRECHECK_URL, timeout=timeout) as resp:
+            raw = (resp.read() or b"").decode("utf-8", errors="ignore").strip()
+    except Exception:
+        return None
+    return _extract_ip_candidate(raw)
+
+
 def _is_app_creation_related_reason(reason: str | None) -> bool:
     token = str(reason or "").strip().lower()
     if not token:
@@ -555,6 +596,11 @@ def run_proxied_mytelegram_full_flow(
     serial: str | None = None,
     logger=None,
     headless: bool = True,
+    strict_rescue_mode: bool = False,
+    excluded_proxy_lines: Optional[set[str]] = None,
+    on_proxy_blacklist: Optional[Callable[[str], None]] = None,
+    preferred_proxy_line: Optional[str] = None,
+    on_proxy_selected: Optional[Callable[[str], None]] = None,
 ) -> tuple[bool, str | None]:
     """
     Proxied Playwright full flow:
@@ -573,21 +619,107 @@ def run_proxied_mytelegram_full_flow(
     state_path = _storage_state_path(phone_key)
     BROWSER_STATE_DIR.mkdir(parents=True, exist_ok=True)
     last_failure_reason: str | None = None
-    for attempt in range(1, HTTP_PROXY_MAX_ATTEMPTS + 1):
+    runtime_excluded_lines = {
+        str(item or "").strip()
+        for item in (excluded_proxy_lines or set())
+        if str(item or "").strip()
+    }
+    locked_proxy_line = str(preferred_proxy_line or "").strip()
+
+    def _blacklist_proxy_for_rescue(proxy_line: Optional[str], reason: str | None) -> None:
+        if not strict_rescue_mode:
+            return
+        line = str(proxy_line or "").strip()
+        if not line:
+            return
+        if not _should_blacklist_proxy_on_rescue(reason):
+            return
+        runtime_excluded_lines.add(line)
+        if logger:
+            logger.info("rescue_http_proxy_blacklisted line=%s reason=%s", line, str(reason or "unknown"))
+        if on_proxy_blacklist:
+            try:
+                on_proxy_blacklist(line)
+            except Exception as exc:
+                if logger:
+                    logger.warning("rescue_http_proxy_blacklist_callback_failed error=%s", exc)
+
+    if strict_rescue_mode and logger:
+        logger.info("rescue_mode=%s", "visible" if not headless else "headless")
+        if not headless:
+            logger.info("rescue_visible_browser_requested")
+        logger.info("rescue_no_local_fallback_enforced")
+        logger.info("rescue_single_proxy_mode_enabled")
+        logger.info("rescue_no_same_click_proxy_swap")
+
+    main_humanized_mode = (not strict_rescue_mode) and bool(headless)
+    if main_humanized_mode and logger:
+        logger.info("main_flow_humanized_mode_enabled")
+
+    def _main_humanized_pause(*, log_name: str, min_seconds: float, max_seconds: float) -> None:
+        if not main_humanized_mode:
+            return
+        wait_seconds = random.uniform(min_seconds, max_seconds)
+        if logger:
+            logger.info("%s sleep_seconds=%.2f", log_name, wait_seconds)
+        time.sleep(wait_seconds)
+
+    attempt_limit = 1 if strict_rescue_mode else HTTP_PROXY_MAX_ATTEMPTS
+
+    for attempt in range(1, attempt_limit + 1):
         proxy_server_error_attempts = 0
-        proxy_config, proxy_line, proxy_reason = _load_random_http_proxy_entry(logger=logger)
+        proxy_used_in_attempt = False
+        rescue_used_proxy_reason: str | None = None
+        if locked_proxy_line:
+            proxy_line = locked_proxy_line
+            proxy_config, parse_reason = _parse_http_proxy_line(proxy_line, logger=None)
+            proxy_reason = parse_reason
+            if proxy_config:
+                _, expected_code = resolve_runtime_country_selection()
+                selected_code = extract_proxy_country_code(proxy_line)
+                if expected_code and selected_code != expected_code:
+                    proxy_config = None
+                    proxy_reason = "preferred_http_proxy_country_mismatch"
+            if not proxy_config and logger:
+                logger.warning(
+                    "main_flow_same_proxy_fallback_unavailable reason=%s",
+                    proxy_reason or "preferred_http_proxy_invalid",
+                )
+        else:
+            proxy_config, proxy_line, proxy_reason = _load_random_http_proxy_entry(
+                logger=logger,
+                excluded_proxy_lines=runtime_excluded_lines if strict_rescue_mode else None,
+                rescue_strict_mode=strict_rescue_mode,
+            )
+
+        if proxy_config and proxy_line and on_proxy_selected:
+            try:
+                on_proxy_selected(proxy_line)
+            except Exception as exc:
+                if logger:
+                    logger.warning("mytelegram_proxy_selected_callback_failed error=%s", exc)
+
+        if strict_rescue_mode and proxy_line:
+            runtime_excluded_lines.add(str(proxy_line).strip())
         if not proxy_config:
             fail_reason = proxy_reason or "http_proxy_load_failed"
             last_failure_reason = fail_reason
+            if strict_rescue_mode and fail_reason == "no_matching_country_http_proxy" and logger:
+                logger.warning("rescue_blocked_no_matching_http_proxy")
+            should_retry = False
             if _should_remove_proxy_on_failure(fail_reason) and proxy_line:
                 if logger:
                     logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, fail_reason)
                 _remove_http_proxy_from_list(proxy_line, logger=logger)
-                if attempt < HTTP_PROXY_MAX_ATTEMPTS:
-                    if logger:
-                        logger.info("http_proxy_retry attempt=%s", attempt + 1)
-                    continue
-            if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+                should_retry = True
+            _blacklist_proxy_for_rescue(proxy_line, fail_reason)
+            if strict_rescue_mode and proxy_line and _should_blacklist_proxy_on_rescue(fail_reason):
+                should_retry = True
+            if should_retry and attempt < attempt_limit:
+                if logger:
+                    logger.info("http_proxy_retry attempt=%s", attempt + 1)
+                continue
+            if logger and attempt >= attempt_limit:
                 logger.error("http_proxy_attempts_exhausted")
             _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
             return False, fail_reason
@@ -596,6 +728,9 @@ def run_proxied_mytelegram_full_flow(
         if logger:
             logger.info("mytelegram_proxied_flow_started headless=%s", headless)
             logger.info("mytelegram_proxied_proxy_loaded server=%s", proxy_server)
+            if strict_rescue_mode:
+                host, port = _proxy_line_host_port(proxy_line or "")
+                logger.info("rescue_proxy_locked_for_attempt host=%s port=%s", host or "unknown", port or "unknown")
 
         session, launch_reason = launch_mytelegram_browser(
             logger=logger,
@@ -607,6 +742,7 @@ def run_proxied_mytelegram_full_flow(
         if not session:
             fail_reason = "proxy_precheck_failed" if (not launch_reason or launch_reason == "mytelegram_open_failed") else launch_reason
             last_failure_reason = fail_reason
+            should_retry = False
             if logger:
                 logger.error(
                     "mytelegram_proxied_precheck_launch_failed url=%s reason=%s",
@@ -617,39 +753,83 @@ def run_proxied_mytelegram_full_flow(
                 if logger:
                     logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, fail_reason)
                 _remove_http_proxy_from_list(proxy_line, logger=logger)
-                if attempt < HTTP_PROXY_MAX_ATTEMPTS:
-                    if logger:
-                        logger.info("http_proxy_retry attempt=%s", attempt + 1)
-                    continue
-            if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+                should_retry = True
+            _blacklist_proxy_for_rescue(proxy_line, fail_reason)
+            if strict_rescue_mode and proxy_line and _should_blacklist_proxy_on_rescue(fail_reason):
+                should_retry = True
+            if should_retry and attempt < attempt_limit:
+                if logger:
+                    logger.info("http_proxy_retry attempt=%s", attempt + 1)
+                continue
+            if logger and attempt >= attempt_limit:
                 logger.error("http_proxy_attempts_exhausted")
             _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
             return False, fail_reason
 
         attempt_transport_reason: str | None = None
         try:
+            proxy_used_in_attempt = True
             if logger:
                 logger.info("mytelegram_proxied_browser_launch_success")
-            precheck_ok, precheck_reason, _ = _run_proxied_browser_precheck(session.page, logger=logger)
+                if strict_rescue_mode and not headless:
+                    logger.info("rescue_visible_browser_launch_success")
+            precheck_ok, precheck_reason, precheck_ip = _run_proxied_browser_precheck(session.page, logger=logger)
             if not precheck_ok:
                 attempt_transport_reason = precheck_reason or "proxy_precheck_failed"
+                if strict_rescue_mode and logger:
+                    logger.warning("rescue_http_proxy_precheck_failed reason=%s", attempt_transport_reason)
             else:
-                try:
-                    session.page.goto("https://my.telegram.org", wait_until="domcontentloaded", timeout=45_000)
-                except Exception as exc:
-                    if logger:
-                        logger.error("mytelegram_proxied_navigation_failed url=%s error=%s", "https://my.telegram.org", exc)
-                    attempt_transport_reason = "proxy_navigation_failed"
+                if strict_rescue_mode:
+                    proxy_ip = _extract_ip_candidate(precheck_ip or "")
+                    host_ip = _host_public_ip_quiet()
+                    if not proxy_ip or not host_ip:
+                        attempt_transport_reason = "proxy_host_ip_unavailable"
+                        if logger:
+                            logger.warning(
+                                "rescue_http_proxy_precheck_failed reason=%s proxy_ip=%s host_ip=%s",
+                                attempt_transport_reason,
+                                proxy_ip or "-",
+                                host_ip or "-",
+                            )
+                    elif proxy_ip == host_ip:
+                        attempt_transport_reason = "proxy_matches_host_ip"
+                        if logger:
+                            logger.warning(
+                                "rescue_http_proxy_precheck_failed reason=%s proxy_ip=%s host_ip=%s",
+                                attempt_transport_reason,
+                                proxy_ip,
+                                host_ip,
+                            )
+                    elif logger:
+                        logger.info(
+                            "rescue_http_proxy_precheck_passed proxy_ip=%s host_ip=%s",
+                            proxy_ip,
+                            host_ip,
+                        )
+                if attempt_transport_reason:
+                    pass
+                else:
+                    try:
+                        session.page.goto("https://my.telegram.org", wait_until="domcontentloaded", timeout=45_000)
+                    except Exception as exc:
+                        if logger:
+                            logger.error("mytelegram_proxied_navigation_failed url=%s error=%s", "https://my.telegram.org", exc)
+                        attempt_transport_reason = "proxy_navigation_failed"
 
-            if attempt_transport_reason:
-                last_failure_reason = attempt_transport_reason
-            else:
-                if not _is_logged_in_landing(session.page):
-                    phone_ok, phone_reason = submit_phone_number(session.page, phone_number, logger=logger)
-                    if not phone_ok:
-                        fail_reason = phone_reason or "phone_submit_failed"
-                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
-                        return False, fail_reason
+                if attempt_transport_reason:
+                    last_failure_reason = attempt_transport_reason
+                else:
+                    if not _is_logged_in_landing(session.page):
+                        _main_humanized_pause(
+                            log_name="main_flow_pre_phone_submit_pause",
+                            min_seconds=0.25,
+                            max_seconds=0.75,
+                        )
+                        phone_ok, phone_reason = submit_phone_number(session.page, phone_number, logger=logger)
+                        if not phone_ok:
+                            fail_reason = phone_reason or "phone_submit_failed"
+                            _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                            return False, fail_reason
                     if logger:
                         logger.info("mytelegram_proxied_phone_submitted")
 
@@ -737,6 +917,11 @@ def run_proxied_mytelegram_full_flow(
                     if logger:
                         logger.info("mytelegram_proxied_code_fetched")
 
+                    _main_humanized_pause(
+                        log_name="main_flow_pre_code_submit_pause",
+                        min_seconds=0.30,
+                        max_seconds=0.90,
+                    )
                     code_ok, submit_reason = submit_confirmation_code(session.page, code, logger=logger)
                     if not code_ok:
                         post_code_reason = _post_code_submit_abort_reason(
@@ -842,16 +1027,28 @@ def run_proxied_mytelegram_full_flow(
                     )
                     return False, "local_browser_not_logged_in"
 
+                _main_humanized_pause(
+                    log_name="main_flow_post_apps_open_pause",
+                    min_seconds=0.60,
+                    max_seconds=1.60,
+                )
                 apps_settle_wait = random.uniform(2.0, 4.0)
                 if logger:
                     logger.info("headless apps settle wait started wait=%.1fs headless=%s", apps_settle_wait, headless)
                 time.sleep(apps_settle_wait)
+                app_create_attempt_limit = 1 if strict_rescue_mode else 3
+                if strict_rescue_mode and logger:
+                    logger.info("rescue_app_create_humanized_pacing_enabled")
+                    logger.info("rescue_single_app_create_attempt_enabled")
+                if main_humanized_mode and logger:
+                    logger.info("main_flow_app_create_humanized_pacing_enabled")
 
                 creds_ok, creds, creds_reason = create_or_extract_app_credentials(
                     session.page,
                     logger=logger,
-                    max_attempts=3,
+                    max_attempts=app_create_attempt_limit,
                     phone_key=phone_key,
+                    humanized_pacing=(strict_rescue_mode or main_humanized_mode),
                 )
                 if logger:
                     logger.info(
@@ -863,6 +1060,9 @@ def run_proxied_mytelegram_full_flow(
                 if not creds_ok or not creds:
                     fail_reason = creds_reason or "api_create_failed"
                     last_failure_reason = fail_reason
+                    rescue_used_proxy_reason = fail_reason
+                    if strict_rescue_mode and logger:
+                        logger.warning("rescue_stop_after_first_app_creation_failure reason=%s", fail_reason)
                     if fail_reason == "app_creation_server_generic_error":
                         proxy_server_error_attempts += 1
                         if logger:
@@ -872,7 +1072,7 @@ def run_proxied_mytelegram_full_flow(
                                 proxy_server_error_attempts,
                                 "ERROR",
                             )
-                        if proxy_line:
+                        if proxy_line and not strict_rescue_mode:
                             try:
                                 _remove_http_proxy_from_list(proxy_line, logger=logger)
                                 if logger:
@@ -885,7 +1085,8 @@ def run_proxied_mytelegram_full_flow(
                             except Exception as exc:
                                 if logger:
                                     logger.warning("http_proxy_remove_soft_block_failed error=%s", exc)
-                        if attempt < HTTP_PROXY_MAX_ATTEMPTS:
+                        _blacklist_proxy_for_rescue(proxy_line, fail_reason)
+                        if attempt < attempt_limit and not strict_rescue_mode:
                             if logger:
                                 logger.info("http_proxy_retry_after_soft_block attempt=%s", attempt + 1)
                             continue
@@ -912,32 +1113,69 @@ def run_proxied_mytelegram_full_flow(
                 _save_storage_state(session, state_path=state_path, logger=logger)
                 _mark_proxied_browser_state(phone_key=phone_key, success=True, reason=None, headless=headless)
                 if proxy_line:
-                    try:
-                        _remove_http_proxy_from_list(proxy_line, logger=logger)
-                        if logger:
-                            host, port = _proxy_line_host_port(proxy_line)
-                            logger.info("http_proxy_removed_after_success host=%s port=%s", host, port)
-                    except Exception as exc:
-                        if logger:
-                            logger.warning("http_proxy_remove_after_success_failed error=%s", exc)
+                    if not strict_rescue_mode:
+                        try:
+                            _remove_http_proxy_from_list(proxy_line, logger=logger)
+                            if logger:
+                                host, port = _proxy_line_host_port(proxy_line)
+                                logger.info("http_proxy_removed_after_success host=%s port=%s", host, port)
+                        except Exception as exc:
+                            if logger:
+                                logger.warning("http_proxy_remove_after_success_failed error=%s", exc)
+                    else:
+                        rescue_used_proxy_reason = "rescue_attempt_success"
                 if logger:
                     logger.info("mytelegram_proxied_credentials_saved")
                 return True, None
         finally:
             close_mytelegram_browser(session, logger=logger)
+            if strict_rescue_mode and proxy_used_in_attempt and proxy_line:
+                removal_reason = (
+                    rescue_used_proxy_reason
+                    or attempt_transport_reason
+                    or last_failure_reason
+                    or "rescue_attempt_finished"
+                )
+                host, port = _proxy_line_host_port(proxy_line)
+                try:
+                    _remove_http_proxy_from_list(proxy_line, logger=logger)
+                    if logger:
+                        logger.info(
+                            "rescue_proxy_removed_after_use host=%s port=%s reason=%s",
+                            host or "unknown",
+                            port or "unknown",
+                            removal_reason,
+                        )
+                except Exception as exc:
+                    if logger:
+                        logger.warning(
+                            "rescue_proxy_remove_after_use_failed host=%s port=%s reason=%s error=%s",
+                            host or "unknown",
+                            port or "unknown",
+                            removal_reason,
+                            exc,
+                        )
 
+        should_retry = False
         if attempt_transport_reason and _should_remove_proxy_on_failure(attempt_transport_reason) and proxy_line:
             if logger:
                 logger.warning("http_proxy_precheck_failed removing_proxy=%s reason=%s", proxy_line, attempt_transport_reason)
             _remove_http_proxy_from_list(proxy_line, logger=logger)
-            if attempt < HTTP_PROXY_MAX_ATTEMPTS:
-                if logger:
-                    logger.info("http_proxy_retry attempt=%s", attempt + 1)
-                continue
+            should_retry = True
+        if attempt_transport_reason and proxy_line:
+            _blacklist_proxy_for_rescue(proxy_line, attempt_transport_reason)
+            if strict_rescue_mode and _should_blacklist_proxy_on_rescue(attempt_transport_reason):
+                should_retry = True
+        if should_retry and attempt < attempt_limit:
+            if logger:
+                logger.info("http_proxy_retry attempt=%s", attempt + 1)
+            continue
 
-        if logger and attempt >= HTTP_PROXY_MAX_ATTEMPTS:
+        if logger and attempt >= attempt_limit:
             logger.error("http_proxy_attempts_exhausted")
         fail_reason = attempt_transport_reason or last_failure_reason or "proxy_precheck_failed"
+        if strict_rescue_mode and _is_app_creation_related_reason(fail_reason) and logger:
+            logger.warning("rescue_stop_after_first_app_creation_failure reason=%s", fail_reason)
         _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
         return False, fail_reason
 
@@ -955,6 +1193,7 @@ def run_proxied_mytelegram_debug_flow(
     adb=None,
     serial: str | None = None,
     logger=None,
+    preferred_proxy_line: Optional[str] = None,
 ) -> tuple[bool, str | None]:
     return run_proxied_mytelegram_full_flow(
         backend=backend,
@@ -963,6 +1202,7 @@ def run_proxied_mytelegram_debug_flow(
         serial=serial,
         logger=logger,
         headless=False,
+        preferred_proxy_line=preferred_proxy_line,
     )
 
 
