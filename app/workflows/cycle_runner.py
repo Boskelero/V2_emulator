@@ -1279,7 +1279,22 @@ class CycleRunner:
         elif headless_ok:
             self.logger.info("mytelegram_headless_success_but_credentials_missing_preserve_partial")
         else:
-            if headless_reason == "mytelegram_rate_limited":
+            if headless_reason == "app_creation_server_generic_error":
+                cooldown_info = self._current_mytelegram_cooldown()
+                cooldown_until = str(cooldown_info.get("next_allowed_mytg_attempt_at") or "").strip()
+                self.logger.warning("mytelegram_server_block_detected reason=%s", headless_reason or "unknown")
+                self.logger.info("mytelegram_server_block_no_retry_same_cycle")
+                if cooldown_until:
+                    self.logger.info("mytelegram_server_block_cooldown_set_until=%s", cooldown_until)
+                self.logger.info("mytelegram_debug_fallback_skipped reason=server_block")
+            elif headless_reason == "mytelegram_cooldown_active":
+                cooldown_info = self._current_mytelegram_cooldown()
+                cooldown_until = str(cooldown_info.get("next_allowed_mytg_attempt_at") or "").strip()
+                self.logger.info("mytelegram_server_block_no_retry_same_cycle")
+                if cooldown_until:
+                    self.logger.info("mytelegram_server_block_cooldown_set_until=%s", cooldown_until)
+                self.logger.info("mytelegram_debug_fallback_skipped reason=server_block")
+            elif headless_reason == "mytelegram_rate_limited":
                 self.logger.info("mytelegram_rate_limited_credentials_missing_preserve_partial")
                 self.logger.info("mytelegram_debug_fallback_skipped reason=%s", headless_reason or "unknown")
             elif self._is_mytg_debug_fallback_reason(headless_reason):
@@ -1359,6 +1374,10 @@ class CycleRunner:
             creation_status or "none",
             creation_reason or "none",
         )
+        server_block_case = str(mytg_reason or "").strip().lower() in {
+            "app_creation_server_generic_error",
+            "mytelegram_cooldown_active",
+        }
 
         session_type = self._current_session_type()
         self.logger.info("session_build_mode=%s", session_type)
@@ -1437,8 +1456,19 @@ class CycleRunner:
         if phone_key:
             if not configured and not mytg_attempt_ok:
                 saved_state = "MYTG_PENDING"
-                saved_partial_reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
-                saved_rescue_needed = True
+                if server_block_case:
+                    cooldown_info = self._current_mytelegram_cooldown()
+                    cooldown_until = str(cooldown_info.get("next_allowed_mytg_attempt_at") or "").strip()
+                    cooldown_reason_token = (
+                        "mytelegram_cooldown_active"
+                        if str(mytg_reason or "").strip().lower() == "mytelegram_cooldown_active"
+                        else "app_creation_server_generic_error"
+                    )
+                    saved_partial_reason = f"mytelegram_server_block_cooldown:{cooldown_until or 'unknown'}"
+                    saved_rescue_needed = False
+                else:
+                    saved_partial_reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
+                    saved_rescue_needed = True
                 update_account_record(
                     phone_key,
                     {
@@ -1449,7 +1479,18 @@ class CycleRunner:
                         "rescue_needed": saved_rescue_needed,
                         "final_status": None,
                         "telegram": {"logged_in": True},
-                        "my_telegram": {"configured": False},
+                        "my_telegram": (
+                            {
+                                "configured": False,
+                                "anti_abuse": {
+                                    "cooldown_required": True,
+                                    "cooldown_case": "telegram_server_block",
+                                    "cooldown_reason": cooldown_reason_token,
+                                },
+                            }
+                            if server_block_case
+                            else {"configured": False}
+                        ),
                     },
                 )
             elif not configured:
@@ -1578,9 +1619,16 @@ class CycleRunner:
             )
 
         if not configured and not mytg_attempt_ok:
-            reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
-            account_state = "MYTG_PENDING"
-            partial_reason = reason
+            if server_block_case:
+                cooldown_info = self._current_mytelegram_cooldown()
+                cooldown_until = str(cooldown_info.get("next_allowed_mytg_attempt_at") or "").strip()
+                reason = "telegram_ok_mytg_pending:mytelegram_server_block_cooldown"
+                account_state = "MYTG_PENDING"
+                partial_reason = f"mytelegram_server_block_cooldown:{cooldown_until or 'unknown'}"
+            else:
+                reason = f"local_browser_failed:{mytg_reason or 'unknown'}"
+                account_state = "MYTG_PENDING"
+                partial_reason = reason
         elif not configured:
             reason = "telegram_ok_mytg_pending:mytelegram_api_missing"
             account_state = "MYTG_API_FORM_PENDING"
@@ -1589,11 +1637,13 @@ class CycleRunner:
             reason = "telegram_ok_session_pending" if not session_reason else f"telegram_ok_session_pending:{session_reason}"
             account_state = "SESSION_PENDING"
             partial_reason = (session_reason or "session_not_generated")
+        result_rescue_needed = not (server_block_case and (not configured) and (not mytg_attempt_ok))
         self.logger.info(
-            "main_flow_result status=partial reason=%s account_state=%s partial_reason=%s preserve_runtime=true rescue_needed=true",
+            "main_flow_result status=partial reason=%s account_state=%s partial_reason=%s preserve_runtime=true rescue_needed=%s",
             reason,
             account_state,
             partial_reason,
+            result_rescue_needed,
         )
         return CycleResult(
             status="partial",
@@ -1663,6 +1713,28 @@ class CycleRunner:
         readiness["creation_status"] = mt_block.get("creation_status")
         readiness["creation_reason"] = mt_block.get("creation_reason")
         return readiness
+
+    def _current_mytelegram_cooldown(self) -> Dict[str, Any]:
+        info: Dict[str, Any] = {
+            "next_allowed_mytg_attempt_at": None,
+            "cooldown_case": None,
+            "cooldown_reason": None,
+            "cooldown_tier": None,
+            "cooldown_required": False,
+        }
+        try:
+            from app.features.fivesim.storage import load_current_account_record
+            record = load_current_account_record() or {}
+        except Exception:
+            return info
+        mt_block = record.get("my_telegram") if isinstance(record.get("my_telegram"), dict) else {}
+        anti = mt_block.get("anti_abuse") if isinstance(mt_block.get("anti_abuse"), dict) else {}
+        info["next_allowed_mytg_attempt_at"] = mt_block.get("next_allowed_mytg_attempt_at")
+        info["cooldown_case"] = anti.get("cooldown_case")
+        info["cooldown_reason"] = anti.get("cooldown_reason")
+        info["cooldown_tier"] = anti.get("cooldown_tier")
+        info["cooldown_required"] = bool(anti.get("cooldown_required"))
+        return info
 
     def _is_mytg_debug_fallback_reason(self, reason: str | None) -> bool:
         token = str(reason or "").strip().lower()

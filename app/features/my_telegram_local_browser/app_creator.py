@@ -14,9 +14,14 @@ APP_CREATION_RETRYABLE_REASONS = {
     "app_creation_submit_no_navigation",
     "app_creation_submit_same_form_no_validation",
     "app_creation_ajax_no_result",
-    "app_creation_server_generic_error",
 }
 APP_CREATION_DEBUG_DIR = Path("data/debug/mytelegram")
+STABLE_APP_URLS = [
+    "https://example.com",
+    "https://github.com",
+    "https://www.wikipedia.org",
+    "https://www.mozilla.org",
+]
 
 
 def submit_phone_number(page: Any, phone_number: str, *, logger=None) -> tuple[bool, Optional[str]]:
@@ -337,6 +342,13 @@ def create_or_extract_app_credentials(
             if attempt < attempt_limit and _is_retryable_app_creation_reason(last_reason):
                 continue
             return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
+        _humanized_pause(
+            enabled=humanized_pacing,
+            min_seconds=1.2,
+            max_seconds=2.8,
+            logger=logger,
+            stage="before_submit_idle",
+        )
 
         pre_submit_form_state = ready_form_state or _inspect_create_application_form(page)
         _log_create_application_form_state(
@@ -362,8 +374,8 @@ def create_or_extract_app_credentials(
 
         _humanized_pause(
             enabled=humanized_pacing,
-            min_seconds=0.65,
-            max_seconds=1.55,
+            min_seconds=2.0,
+            max_seconds=4.5,
             logger=logger,
             stage="before_create_application_click",
         )
@@ -394,6 +406,16 @@ def create_or_extract_app_credentials(
                 "app_title": app_title,
                 "short_name": short_name,
             }, None
+        if str(submit_state.get("reason") or "") == "app_creation_server_generic_error":
+            last_reason = "app_creation_server_generic_error"
+            if logger:
+                logger.info(
+                    "mytelegram_app_creation_attempt_failed attempt=%s reason=%s url=%s",
+                    attempt,
+                    last_reason,
+                    _safe_page_url(page),
+                )
+            return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
 
         if (
             bool(submit_state.get("same_form_visible"))
@@ -466,7 +488,27 @@ def create_or_extract_app_credentials(
                         "app_title": app_title,
                         "short_name": short_name,
                     }, None
+                if str(submit_state.get("reason") or "") == "app_creation_server_generic_error":
+                    last_reason = "app_creation_server_generic_error"
+                    if logger:
+                        logger.info(
+                            "mytelegram_app_creation_attempt_failed attempt=%s reason=%s url=%s",
+                            attempt,
+                            last_reason,
+                            _safe_page_url(page),
+                        )
+                    return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
 
+        if str(submit_state.get("reason") or "") == "app_creation_server_generic_error":
+            last_reason = "app_creation_server_generic_error"
+            if logger:
+                logger.info(
+                    "mytelegram_app_creation_attempt_failed attempt=%s reason=%s url=%s",
+                    attempt,
+                    last_reason,
+                    _safe_page_url(page),
+                )
+            return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
         submit_wait_deadline = time.time() + 18.0
         tick = 0
         while time.time() < submit_wait_deadline:
@@ -475,6 +517,16 @@ def create_or_extract_app_credentials(
                 break
             if submit_state.get("validation_visible"):
                 break
+            if str(submit_state.get("reason") or "") == "app_creation_server_generic_error":
+                last_reason = "app_creation_server_generic_error"
+                if logger:
+                    logger.info(
+                        "mytelegram_app_creation_attempt_failed attempt=%s reason=%s url=%s",
+                        attempt,
+                        last_reason,
+                        _safe_page_url(page),
+                    )
+                return _app_creation_failure(page, reason=last_reason, logger=logger, phone_key=phone_key)
             if submit_state.get("reason") in {"app_creation_submit_button_disabled", "app_creation_submit_platform_not_applied"}:
                 break
             wait_tick = random.uniform(1.0, 1.8) if humanized_pacing else 1.0
@@ -834,29 +886,10 @@ def _generate_unique_app_names(used_short_names: set[str]) -> tuple[str, str]:
 
 
 def _build_app_url_for_attempt(short_name: str, *, attempt: int) -> str:
-    safe_short = "".join(ch for ch in str(short_name or "").lower() if ch.isalnum() or ch == "-").strip("-")
-    if not safe_short:
-        safe_short = "appclient"
-    token = "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(3))
-    domains = ["example.org", "example.net", "example.com", "example.co"]
-    subdomains = [
-        safe_short[:22],
-        f"{safe_short[:16]}-{token}",
-        f"app-{safe_short[:14]}",
-        f"client-{safe_short[:12]}-{token}",
-    ]
-    paths = [
-        "",
-        "/android",
-        "/mobile",
-        "/client",
-        f"/v{max(1, int(attempt or 1))}",
-        f"/build/{token}",
-    ]
-    sub = random.choice(subdomains).strip("-")
-    domain = random.choice(domains)
-    path = random.choice(paths)
-    return f"https://{sub}.{domain}{path}"
+    del short_name
+    idx_base = max(0, int(attempt or 1) - 1)
+    idx = (idx_base + random.randint(0, max(0, len(STABLE_APP_URLS) - 1))) % len(STABLE_APP_URLS)
+    return STABLE_APP_URLS[idx]
 
 
 def _refresh_apps_page_for_retry(page: Any, *, logger=None, attempt: int) -> None:
@@ -2666,13 +2699,11 @@ def _generate_app_names() -> tuple[str, str]:
 
     title_variants = [
         f"{a.capitalize()} {b.capitalize()}",
-        f"{a.capitalize()}{b.capitalize()} {token.upper()}",
+        f"{a.capitalize()} {m.capitalize()}",
         f"{a.capitalize()} {m.capitalize()} {b.capitalize()}",
-        f"{a.capitalize()} {b.capitalize()} {random.randint(2, 999)}",
+        f"{a.capitalize()} {b.capitalize()} App",
     ]
     title = random.choice(title_variants)
-    if random.random() < 0.45:
-        title = f"{title} {random.randint(1, 99)}"
     title = re.sub(r"\s+", " ", title).strip()
 
     short_variants = [

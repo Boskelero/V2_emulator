@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
 import urllib.request
@@ -74,6 +74,7 @@ APP_CREATION_RELATED_REASONS = {
     "app_creation_submit_button_disabled",
     "app_creation_submit_platform_not_applied",
     "api_create_failed",
+    "mytelegram_cooldown_active",
 }
 
 
@@ -308,6 +309,23 @@ def run_local_browser_create_api_flow(
     phone_key = account.get("phone_key")
     if not phone_key:
         return False, "no_current_account_phone"
+    cooldown_active, cooldown_until, cooldown_remaining = _mytelegram_cooldown_status(phone_key)
+    if cooldown_active:
+        fail_reason = "mytelegram_cooldown_active"
+        if logger:
+            logger.warning(
+                "mytelegram_cooldown_active until=%s remaining_seconds=%s",
+                cooldown_until or "unknown",
+                cooldown_remaining,
+            )
+        _mark_api_creation_retry_ready(
+            phone_key=phone_key,
+            reason=fail_reason,
+            creation_method="local_browser",
+            logger=logger,
+        )
+        _mark_local_browser_api_state(phone_key=phone_key, success=False, reason=fail_reason)
+        return False, fail_reason
 
     state_path = _storage_state_path(phone_key)
     if not state_path.exists():
@@ -586,6 +604,104 @@ def _is_app_creation_related_reason(reason: str | None) -> bool:
     if token.startswith("app_creation_"):
         return True
     return token in APP_CREATION_RELATED_REASONS
+
+
+def _parse_utc_datetime(raw: str | None) -> Optional[datetime]:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except Exception:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _mytelegram_cooldown_status(phone_key: str) -> tuple[bool, Optional[str], int]:
+    account = load_current_account_record() or {}
+    if str(account.get("phone_key") or "").strip() != str(phone_key or "").strip():
+        return False, None, 0
+    mt_block = account.get("my_telegram") or {}
+    next_allowed_raw = mt_block.get("next_allowed_mytg_attempt_at")
+    next_allowed_dt = _parse_utc_datetime(str(next_allowed_raw or ""))
+    if not next_allowed_dt:
+        return False, None, 0
+    now = datetime.now(timezone.utc)
+    remaining_seconds = int((next_allowed_dt - now).total_seconds())
+    if remaining_seconds <= 0:
+        return False, next_allowed_dt.isoformat(), 0
+    return True, next_allowed_dt.isoformat(), remaining_seconds
+
+
+def _set_mytelegram_server_block_cooldown(phone_key: str, *, logger=None) -> Optional[str]:
+    account = load_current_account_record() or {}
+    if str(account.get("phone_key") or "").strip() != str(phone_key or "").strip():
+        return None
+    mt_block = account.get("my_telegram") if isinstance(account.get("my_telegram"), dict) else {}
+    anti_abuse = mt_block.get("anti_abuse") if isinstance(mt_block.get("anti_abuse"), dict) else {}
+
+    now = datetime.now(timezone.utc)
+    day_key = now.date().isoformat()
+    job_id = str(account.get("job_id") or "").strip()
+
+    today_hits = int(anti_abuse.get("server_block_hits_today") or 0)
+    if str(anti_abuse.get("server_block_hits_day") or "") != day_key:
+        today_hits = 0
+    total_hits = int(anti_abuse.get("server_block_total_hits") or 0)
+
+    job_hits = 0
+    if job_id and str(anti_abuse.get("server_block_job_id") or "") == job_id:
+        job_hits = int(anti_abuse.get("server_block_hits_in_job") or 0)
+
+    today_hits += 1
+    total_hits += 1
+    if job_id:
+        job_hits += 1
+
+    if today_hits >= 3:
+        cooldown_tier = "same_day_repeated"
+        wait_seconds = random.randint(8 * 3600, 12 * 3600)
+    elif job_id and job_hits >= 2:
+        cooldown_tier = "second_hit_same_job"
+        wait_seconds = random.randint(2 * 3600, 4 * 3600)
+    else:
+        cooldown_tier = "first_hit"
+        wait_seconds = random.randint(45 * 60, 90 * 60)
+
+    next_allowed_at = (now + timedelta(seconds=wait_seconds)).isoformat()
+    update_account_record(
+        phone_key,
+        {
+            "my_telegram": {
+                "next_allowed_mytg_attempt_at": next_allowed_at,
+                "anti_abuse": {
+                    "cooldown_required": True,
+                    "cooldown_case": "telegram_server_block",
+                    "cooldown_reason": "app_creation_server_generic_error",
+                    "cooldown_tier": cooldown_tier,
+                    "cooldown_set_at": now.isoformat(),
+                    "cooldown_seconds": wait_seconds,
+                    "server_block_hits_today": today_hits,
+                    "server_block_hits_day": day_key,
+                    "server_block_total_hits": total_hits,
+                    "server_block_hits_in_job": job_hits,
+                    "server_block_job_id": job_id or None,
+                },
+            }
+        },
+    )
+    if logger:
+        logger.info(
+            "mytelegram_server_block_cooldown_set_until=%s tier=%s wait_seconds=%s",
+            next_allowed_at,
+            cooldown_tier,
+            wait_seconds,
+        )
+    return next_allowed_at
 
 
 def run_proxied_mytelegram_full_flow(
@@ -1032,10 +1148,29 @@ def run_proxied_mytelegram_full_flow(
                     min_seconds=0.60,
                     max_seconds=1.60,
                 )
-                apps_settle_wait = random.uniform(2.0, 4.0)
+                apps_settle_wait = random.uniform(3.5, 6.5)
                 if logger:
                     logger.info("headless apps settle wait started wait=%.1fs headless=%s", apps_settle_wait, headless)
                 time.sleep(apps_settle_wait)
+                cooldown_active, cooldown_until, cooldown_remaining = _mytelegram_cooldown_status(phone_key)
+                if cooldown_active:
+                    fail_reason = "mytelegram_cooldown_active"
+                    last_failure_reason = fail_reason
+                    if logger:
+                        logger.warning(
+                            "mytelegram_cooldown_active until=%s remaining_seconds=%s",
+                            cooldown_until or "unknown",
+                            cooldown_remaining,
+                        )
+                    _save_storage_state(session, state_path=state_path, logger=logger)
+                    _mark_api_creation_retry_ready(
+                        phone_key=phone_key,
+                        reason=fail_reason,
+                        creation_method="proxied_browser",
+                        logger=logger,
+                    )
+                    _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                    return False, fail_reason
                 app_create_attempt_limit = 1 if strict_rescue_mode else 3
                 if strict_rescue_mode and logger:
                     logger.info("rescue_app_create_humanized_pacing_enabled")
@@ -1065,13 +1200,17 @@ def run_proxied_mytelegram_full_flow(
                         logger.warning("rescue_stop_after_first_app_creation_failure reason=%s", fail_reason)
                     if fail_reason == "app_creation_server_generic_error":
                         proxy_server_error_attempts += 1
+                        cooldown_until = _set_mytelegram_server_block_cooldown(phone_key, logger=logger)
                         if logger:
                             logger.warning(
-                                "mytelegram_app_creation_server_error proxy_attempt=%s server_error_attempts=%s payload=%s",
+                                "mytelegram_server_block_detected proxy_attempt=%s server_error_attempts=%s payload=%s cooldown_until=%s",
                                 attempt,
                                 proxy_server_error_attempts,
                                 "ERROR",
+                                cooldown_until or "unknown",
                             )
+                            logger.info("mytelegram_server_block_no_retry_same_cycle")
+                            logger.info("mytelegram_proxy_retry_skipped reason=server_block")
                         if proxy_line and not strict_rescue_mode:
                             try:
                                 _remove_http_proxy_from_list(proxy_line, logger=logger)
@@ -1086,10 +1225,15 @@ def run_proxied_mytelegram_full_flow(
                                 if logger:
                                     logger.warning("http_proxy_remove_soft_block_failed error=%s", exc)
                         _blacklist_proxy_for_rescue(proxy_line, fail_reason)
-                        if attempt < attempt_limit and not strict_rescue_mode:
-                            if logger:
-                                logger.info("http_proxy_retry_after_soft_block attempt=%s", attempt + 1)
-                            continue
+                        _save_storage_state(session, state_path=state_path, logger=logger)
+                        _mark_api_creation_retry_ready(
+                            phone_key=phone_key,
+                            reason=fail_reason,
+                            creation_method="proxied_browser",
+                            logger=logger,
+                        )
+                        _mark_proxied_browser_state(phone_key=phone_key, success=False, reason=fail_reason, headless=headless)
+                        return False, fail_reason
                     _save_storage_state(session, state_path=state_path, logger=logger)
                     _mark_api_creation_retry_ready(
                         phone_key=phone_key,
@@ -1792,6 +1936,16 @@ def _persist_mytelegram_success(
                 "creation_status": "success",
                 "creation_reason": None,
                 "creation_last_attempt_at": datetime.now(timezone.utc).isoformat(),
+                "next_allowed_mytg_attempt_at": None,
+                "anti_abuse": {
+                    "cooldown_required": False,
+                    "cooldown_case": None,
+                    "cooldown_reason": None,
+                    "cooldown_tier": None,
+                    "cooldown_set_at": None,
+                    "cooldown_seconds": None,
+                    "last_success_at": datetime.now(timezone.utc).isoformat(),
+                },
             }
         },
     )
