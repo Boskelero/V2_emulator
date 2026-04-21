@@ -64,6 +64,9 @@ class AccountsDataService:
         api_configured = bool(mt_block.get("api_id") and mt_block.get("api_hash"))
         mytg_status = "configured" if api_configured else "pending"
         tg_status = "logged_in" if bool(telegram_block.get("logged_in")) else "not_logged_in"
+        workflow_state = self._resolve_workflow_state(payload)
+        partial_reason = str(payload.get("partial_reason") or "").strip() or "-"
+        state_value = str(payload.get("state") or payload.get("status") or "-")
 
         return {
             "bucket": bucket,
@@ -72,7 +75,9 @@ class AccountsDataService:
             "country": str(payload.get("country") or "-"),
             "operator": str(payload.get("operator") or "-"),
             "status": str(payload.get("status") or "-"),
-            "state": str(payload.get("state") or payload.get("status") or "-"),
+            "state": state_value,
+            "workflow_state": workflow_state,
+            "partial_reason": partial_reason,
             "session_type": str(payload.get("session_type") or "both"),
             "runtime_name": str(payload.get("runtime_name") or "-"),
             "telegram_status": tg_status,
@@ -83,4 +88,21 @@ class AccountsDataService:
             "source_path": str(source_path),
             "updated_sort": updated_sort,
         }
+
+    def _resolve_workflow_state(self, payload: dict[str, Any]) -> str:
+        token = str(payload.get("workflow_state") or "").strip().upper()
+        if token:
+            return token
+        legacy_state = str(payload.get("state") or payload.get("status") or "").strip().upper()
+        if legacy_state in {"MYTG_PENDING", "MYTG_API_FORM_PENDING"}:
+            return "STAGE1_READY"
+        if legacy_state == "SESSION_PENDING":
+            return "STAGE3_PENDING"
+        if legacy_state == "COMPLETE":
+            return "COMPLETE"
+        if legacy_state in {"FAILED", "FAILED_HARD"}:
+            return "FAILED_HARD"
+        if legacy_state:
+            return "NEW"
+        return "-"
 

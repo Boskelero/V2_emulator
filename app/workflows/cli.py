@@ -24,6 +24,11 @@ class WorkflowMenu:
             print("8) Setup proxy then Telegram")
             print("9) Run full workflow once")
             print("10) Rescue tools")
+            print("11) Process deferred MyTelegram accounts (Phase 2, visible)")
+            print("12) Process deferred MyTelegram accounts (Phase 2, headless)")
+            print("13) Process deferred Session accounts (Phase 3)")
+            print("14) Process deferred accounts (Phase 2 -> Phase 3)")
+            print("15) Cleanup stale running jobs (manual interrupt recovery)")
             print("q) Back")
             choice = input("Select: ").strip().lower()
             if choice == "1":
@@ -46,6 +51,16 @@ class WorkflowMenu:
                 self.run_full_workflow()
             elif choice == "10":
                 self.rescue_tools()
+            elif choice == "11":
+                self.run_phase2_mytg_deferred(mode="visible")
+            elif choice == "12":
+                self.run_phase2_mytg_deferred(mode="headless")
+            elif choice == "13":
+                self.run_phase3_session_deferred()
+            elif choice == "14":
+                self.run_deferred_phase2_phase3_pipeline()
+            elif choice == "15":
+                self.cleanup_stale_running_jobs()
             elif choice in {"q", "quit", "back"}:
                 return
             else:
@@ -131,3 +146,55 @@ class WorkflowMenu:
     def run_full_workflow(self):
         result = self.parent.cycle_runner.run_workflow()
         self.parent._print_cycle_result(result)
+
+    def run_phase2_mytg_deferred(self, *, mode: str = "visible"):
+        from app.workflows.mytelegram_phase2_runner import run_phase2_mytg_deferred_accounts
+
+        summary = run_phase2_mytg_deferred_accounts(self.parent, mode=mode)
+        print(
+            "Phase 2 MyTelegram "
+            f"(mode={mode}): "
+            f"selected={summary.selected} attempted={summary.attempted} "
+            f"succeeded={summary.succeeded} skipped_cooldown={summary.skipped_cooldown} "
+            f"preserved_partial={summary.preserved_partial}"
+        )
+
+    def run_phase3_session_deferred(self):
+        from app.workflows.session_phase3_runner import run_phase3_session_deferred_accounts
+
+        summary = run_phase3_session_deferred_accounts(self.parent)
+        print(
+            "Phase 3 Session: "
+            f"selected={summary.selected} attempted={summary.attempted} "
+            f"succeeded={summary.succeeded} preserved_partial={summary.preserved_partial}"
+        )
+
+    def run_deferred_phase2_phase3_pipeline(self):
+        from app.workflows.deferred_pipeline_runner import run_deferred_phase2_phase3_pipeline
+
+        summary = run_deferred_phase2_phase3_pipeline(self.parent, mode="visible")
+        print(
+            "Deferred pipeline (Phase 2 -> Phase 3): "
+            f"selected={summary.selected} phase2_attempted={summary.phase2_attempted} "
+            f"phase2_succeeded={summary.phase2_succeeded} phase3_attempted={summary.phase3_attempted} "
+            f"phase3_succeeded={summary.phase3_succeeded} complete={summary.completed} "
+            f"skipped_complete={summary.skipped_complete}"
+        )
+
+    def cleanup_stale_running_jobs(self):
+        summary = self.parent.job_service.cleanup_stale_running_jobs(runner_active=False)
+        detected = int(summary.get("detected") or 0)
+        cleaned = int(summary.get("cleaned") or 0)
+        if detected <= 0:
+            print("No stale running jobs detected.")
+            return
+        if cleaned <= 0:
+            print("Stale running jobs were detected but none were updated.")
+            return
+        job_ids = [str(item).strip() for item in (summary.get("job_ids") or []) if str(item).strip()]
+        if job_ids:
+            print(f"Stale running jobs cleaned: {cleaned}")
+            for job_id in job_ids:
+                print(f"- {job_id} -> status=stopped stop_reason=manual_interrupt")
+            return
+        print(f"Stale running jobs cleaned: {cleaned}")

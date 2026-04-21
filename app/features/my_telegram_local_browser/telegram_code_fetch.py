@@ -124,7 +124,7 @@ def fetch_mytelegram_login_code_candidates(
             logger.info("mytelegram_code_clipboard_read_attempt=%s", attempt)
         clipboard_text = _read_clipboard_text(adb=adb, serial=serial, logger=logger)
         if clipboard_text:
-            code = _extract_confirmation_code(clipboard_text)
+            code = _extract_confirmation_code(clipboard_text, logger=logger)
             if code:
                 if logger:
                     logger.info("mytelegram_code_fetch_success")
@@ -225,7 +225,20 @@ def _extract_codes_from_current_chat_ui(*, adb, serial: str, latest_visible_only
                 latest_visible,
                 ranked_candidates,
             )
-        return [latest_visible] if latest_visible else [ranked_candidates[0]]
+        selected = latest_visible if latest_visible else ranked_candidates[0]
+        _log_selected_confirmation_candidate(
+            raw_candidate=selected,
+            normalized_candidate=_normalize_confirmation_candidate(selected),
+            final_selected=selected,
+            logger=logger,
+        )
+        return [selected]
+    _log_selected_confirmation_candidate(
+        raw_candidate=ranked_candidates[0],
+        normalized_candidate=_normalize_confirmation_candidate(ranked_candidates[0]),
+        final_selected=ranked_candidates[0],
+        logger=logger,
+    )
     return ranked_candidates
 
 
@@ -324,14 +337,32 @@ def _parse_clipboard_from_dumpsys(text: str) -> Optional[str]:
     return None
 
 
-def _extract_confirmation_code(text: str) -> Optional[str]:
+def _extract_confirmation_code(text: str, *, logger=None) -> Optional[str]:
     if not text:
         return None
 
-    valid = _filter_valid_token_candidates(_extract_raw_token_candidates(text))
+    raw_candidates = _extract_raw_token_candidates(text)
+    valid = _filter_valid_token_candidates(raw_candidates, logger=logger)
     if not valid:
         return None
-    return _rank_and_select_confirmation_candidate(valid, text)
+    selected = _rank_and_select_confirmation_candidate(valid, text, logger=logger)
+    if not selected:
+        return None
+    raw_selected = next(
+        (
+            candidate
+            for candidate in raw_candidates
+            if _normalize_confirmation_candidate(candidate) == selected
+        ),
+        selected,
+    )
+    _log_selected_confirmation_candidate(
+        raw_candidate=raw_selected,
+        normalized_candidate=_normalize_confirmation_candidate(raw_selected),
+        final_selected=selected,
+        logger=logger,
+    )
+    return selected
 
 
 def validate_mytelegram_confirmation_code(value: str | None) -> tuple[bool, Optional[str]]:
@@ -343,20 +374,20 @@ def validate_mytelegram_confirmation_code(value: str | None) -> tuple[bool, Opti
 def _extract_raw_token_candidates(text: str) -> list[str]:
     if not text:
         return []
-    token_pattern = r"[A-Za-z0-9][A-Za-z0-9_-]{6,62}[A-Za-z0-9]"
+    token_pattern = r"-?[A-Za-z0-9][A-Za-z0-9_-]{6,62}[A-Za-z0-9]"
     patterns = [
-        rf"(?:web\s+login\s+code|login\s+code|confirmation\s+code)\s*[:\-]?\s*({token_pattern})",
-        rf"(?:this is your login code)\s*[:\-]?\s*({token_pattern})",
+        rf"(?:web\s+login\s+code|login\s+code|confirmation\s+code)\s*:?\s*({token_pattern})",
+        rf"(?:this is your login code)\s*:?\s*({token_pattern})",
         rf"(?:my\.telegram\.org)[^\n\r]{{0,140}}?({token_pattern})",
     ]
     out: list[str] = []
     for pattern in patterns:
         for m in re.finditer(pattern, text, flags=re.IGNORECASE):
-            token = (m.group(1) or "").strip()
+            token = _normalize_confirmation_candidate(m.group(1) or "")
             if token:
                 out.append(token)
     for token in re.findall(token_pattern, text):
-        tok = (token or "").strip()
+        tok = _normalize_confirmation_candidate(token or "")
         if tok:
             out.append(tok)
     return out
@@ -366,7 +397,7 @@ def _filter_valid_token_candidates(raw_candidates: list[str], *, logger=None) ->
     valid: list[str] = []
     seen: set[str] = set()
     for candidate in raw_candidates:
-        token = (candidate or "").strip()
+        token = _normalize_confirmation_candidate(candidate or "")
         if not token or token in seen:
             continue
         seen.add(token)
@@ -453,14 +484,15 @@ def _first_strong_context_index(token: str, source_low: str) -> int:
 
 
 def _token_rejection_reason(token: str) -> Optional[str]:
-    raw = (token or "").strip()
+    raw = _normalize_confirmation_candidate(token or "")
     if len(raw) < MYTELEGRAM_MIN_TOKEN_LEN:
         return "too_short"
     if len(raw) > MYTELEGRAM_MAX_TOKEN_LEN:
         return "too_long"
     if not all(ch.isalnum() or ch in {"_", "-"} for ch in raw):
         return "invalid_chars"
-    if raw.startswith("-") or raw.endswith("-"):
+    # Leading '-' can be part of a valid MyTelegram confirmation code.
+    if raw.endswith("-"):
         return "invalid_edge_dash"
     if raw.startswith("_") or raw.endswith("_"):
         return "invalid_edge_underscore"
@@ -508,3 +540,22 @@ def _preview(text: str, max_len: int = 200) -> str:
     if len(compact) <= max_len:
         return compact
     return compact[:max_len] + "..."
+
+
+def _normalize_confirmation_candidate(value: str) -> str:
+    # Normalize whitespace only; preserve leading punctuation like '-' when present.
+    return str(value or "").strip()
+
+
+def _log_selected_confirmation_candidate(
+    *,
+    raw_candidate: str,
+    normalized_candidate: str,
+    final_selected: str,
+    logger=None,
+) -> None:
+    if not logger:
+        return
+    logger.info("mytelegram_code_raw_candidate=%s", raw_candidate)
+    logger.info("mytelegram_code_normalized_candidate=%s", normalized_candidate)
+    logger.info("mytelegram_code_final_selected=%s", final_selected)

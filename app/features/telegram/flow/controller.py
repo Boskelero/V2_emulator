@@ -142,9 +142,12 @@ def _run_post_login_cleanup(*, adb: ADBClient, serial: str | None, logger=None) 
         if logger:
             logger.info("telegram_post_login_cleanup_tap_allow_1")
         time.sleep(3.0)
-        adb.shell("input tap 820 1100", device=serial)
-        if logger:
-            logger.info("telegram_post_login_cleanup_tap_allow_2")
+        for attempt in range(1, 4):
+            adb.shell("input tap 820 1100", device=serial)
+            if logger:
+                logger.info("telegram_post_login_cleanup_tap_allow_2 attempt=%s", attempt)
+            if attempt < 3:
+                time.sleep(1.0)
         if logger:
             logger.info("telegram_post_login_cleanup_done")
     except Exception as exc:

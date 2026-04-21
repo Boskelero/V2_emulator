@@ -53,6 +53,29 @@ class JobRunner:
                     self.logger.info("Job %s reached target (%s).", job.id, job.target_count)
                     break
 
+                target_count = max(1, int(getattr(job, "target_count", 1) or 1))
+                max_attempts_per_target = max(1, int(getattr(job, "max_attempts", 1) or 1))
+                max_total_attempts = max_attempts_per_target * target_count
+                attempts_count = int(getattr(job, "attempts_count", 0) or 0)
+                if attempts_count >= max_total_attempts:
+                    self.job_service.update_job(job.id, status="stopped", stop_reason="max_attempts_reached")
+                    self.logger.info(
+                        "Job %s stopped: max_attempts_reached attempts=%s cap=%s",
+                        job.id,
+                        attempts_count,
+                        max_total_attempts,
+                    )
+                    break
+
+                self.logger.info(
+                    "next_record_cycle_start job_id=%s target_progress=%s/%s attempts=%s/%s",
+                    job.id,
+                    job.completed_count,
+                    job.target_count,
+                    attempts_count,
+                    max_total_attempts,
+                )
+
                 result = self.cycle_runner.run_workflow()
 
                 # Refresh job after cycle (counters may have changed inside CycleRunner).
@@ -61,10 +84,15 @@ class JobRunner:
                     break
 
                 if job.completed_count >= job.target_count:
+                    if str(getattr(result, "reason", "") or "").strip() == "stage1_ready_parked_for_later":
+                        self.logger.info(
+                            "job_target_reached_with_parked_stage1 target=%s",
+                            job.target_count,
+                        )
                     self.job_service.update_job(job.id, status="done", stop_reason="target_reached")
                     break
 
-                if result.stop_reason in {"no_proxies", "no_balance", "no_number"}:
+                if result.stop_reason in {"no_proxies", "no_balance", "no_number", "no_ldplayer_backend"}:
                     self.job_service.update_job(job.id, status="stopped", stop_reason=result.stop_reason)
                     self.logger.info("Job %s stopped due to %s", job.id, result.stop_reason)
                     break

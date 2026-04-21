@@ -116,6 +116,8 @@ class DummyDataProvider(GUIDataProvider):
             AccountRowVM(
                 phone_key="972541001111",
                 state="COMPLETE",
+                workflow_state="COMPLETE",
+                partial_reason="-",
                 runtime_name="LDPlayer_run_1713431301",
                 telegram_status="logged_in",
                 mytelegram_status="configured",
@@ -125,6 +127,8 @@ class DummyDataProvider(GUIDataProvider):
             AccountRowVM(
                 phone_key="972541001112",
                 state="COMPLETE",
+                workflow_state="COMPLETE",
+                partial_reason="-",
                 runtime_name="LDPlayer_run_1713431310",
                 telegram_status="logged_in",
                 mytelegram_status="configured",
@@ -134,6 +138,8 @@ class DummyDataProvider(GUIDataProvider):
             AccountRowVM(
                 phone_key="972541001113",
                 state="MYTG_API_FORM_PENDING",
+                workflow_state="STAGE2_PENDING",
+                partial_reason="mytelegram_api_missing",
                 runtime_name="LDPlayer_run_1713431322",
                 telegram_status="logged_in",
                 mytelegram_status="pending",
@@ -143,6 +149,8 @@ class DummyDataProvider(GUIDataProvider):
             AccountRowVM(
                 phone_key="972541001114",
                 state="SESSION_PENDING",
+                workflow_state="STAGE3_PENDING",
+                partial_reason="session_not_generated",
                 runtime_name="LDPlayer_run_1713431329",
                 telegram_status="logged_in",
                 mytelegram_status="configured",

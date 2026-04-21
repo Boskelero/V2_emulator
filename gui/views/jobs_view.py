@@ -27,18 +27,20 @@ class JobsView(tk.Frame):
 
         self.selected_job_id: str | None = None
         self._auto_refresh_id: str | None = None
+        self._deferred_finish_watch_id: str | None = None
         self._rows_by_job_id: dict[str, dict[str, str]] = {}
 
         ActionBar(
             self,
             title="Jobs",
             note="Create and run one real job at a time. GUI wraps existing job/workflow services.",
-            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Delete Job", "Copy Job ID"],
+            actions=["Refresh", "Create Job", "Set Active", "Run Job", "Run Deferred Pipeline", "Delete Job", "Copy Job ID"],
             action_map={
                 "Refresh": self.refresh,
                 "Create Job": self._create_job,
                 "Set Active": self._set_active_job,
                 "Run Job": self._run_job,
+                "Run Deferred Pipeline": self._run_deferred_pipeline,
                 "Delete Job": self._delete_job,
                 "Copy Job ID": self._copy_selected_job_id,
             },
@@ -74,6 +76,22 @@ class JobsView(tk.Frame):
             anchor="w",
         )
         self.current_status_text.pack(fill="x", pady=(2, 0))
+        self.metrics_help_text = tk.Label(
+            self.current_panel,
+            text=(
+                "Metrics: Completed = successful targets | "
+                "Parked = partial records available for later continuation | "
+                "Failed = failed targets | "
+                "Failed Attempts = unsuccessful tries during processing"
+            ),
+            bg=APP_COLORS["panel"],
+            fg=APP_COLORS["muted"],
+            font=(FONT_FAMILY, 8),
+            anchor="w",
+            justify="left",
+            wraplength=980,
+        )
+        self.metrics_help_text.pack(fill="x", pady=(3, 0))
         self.setup_blocker_text = tk.Label(
             self.current_panel,
             text="Setup: checking...",
@@ -102,11 +120,12 @@ class JobsView(tk.Frame):
             TableColumnVM("max_attempts", "Max Attempts", 95, "center"),
             TableColumnVM("session_mode", "Session", 90, "center"),
             TableColumnVM("completed", "Completed", 85, "center"),
-            TableColumnVM("partial", "Partial", 80, "center"),
+            TableColumnVM("partial", "Parked", 80, "center"),
             TableColumnVM("failed", "Failed", 80, "center"),
             TableColumnVM("attempts", "Attempts", 80, "center"),
-            TableColumnVM("retries", "Retries", 80, "center"),
-            TableColumnVM("status", "Status", 100, "center"),
+            TableColumnVM("retries", "Failed Attempts", 125, "center"),
+            TableColumnVM("phase", "Phase", 130, "center"),
+            TableColumnVM("status", "Status", 140, "center"),
             TableColumnVM("stop_reason", "Stop Reason", 140),
             TableColumnVM("updated_at", "Updated", 170),
         ]
@@ -169,8 +188,8 @@ class JobsView(tk.Frame):
             raw_job_id = str(job.job_id or "").replace(" *", "").strip()
             if job.is_current:
                 current_id = raw_job_id
-            status_display = self._friendly_status(job.status, job.stop_reason)
-            stop_reason_display = self._friendly_stop_reason(job.stop_reason)
+            status_display = str(job.status or "-")
+            stop_reason_display = self._friendly_stop_reason(job.raw_stop_reason or job.stop_reason)
             rows.append(
                 {
                     "job_id": job.job_id,
@@ -184,10 +203,11 @@ class JobsView(tk.Frame):
                     "failed": str(job.failed),
                     "attempts": str(job.attempts),
                     "retries": str(job.retries),
+                    "phase": str(job.phase or "-"),
                     "status": status_display,
                     "stop_reason": stop_reason_display,
-                    "raw_status": job.status,
-                    "raw_stop_reason": job.stop_reason,
+                    "raw_status": job.raw_status or job.status,
+                    "raw_stop_reason": job.raw_stop_reason or job.stop_reason,
                     "updated_at": job.updated_at,
                 }
             )
@@ -215,8 +235,9 @@ class JobsView(tk.Frame):
             active_id = str(active.id)
             active_row = self._rows_by_job_id.get(active_id, {})
             attempts = str(active_row.get("attempts") or "0")
-            retries = str(active_row.get("retries") or "0")
-            display_status = self._friendly_status(active.status, active.stop_reason)
+            failed_attempts = str(active_row.get("retries") or "0")
+            parked = str(active_row.get("partial") or active.partial_count)
+            display_status = str(active_row.get("status") or self._friendly_status(active.status, active.stop_reason))
             self.current_job_text.configure(
                 text="\n".join(
                     [
@@ -224,8 +245,10 @@ class JobsView(tk.Frame):
                         f"Target: {active.target_count}",
                         f"Max Attempts: {int(getattr(active, 'max_attempts', 6) or 6)}",
                         f"Completed: {active.completed_count}",
+                        f"Parked: {parked}",
+                        f"Failed: {active.failed_count}",
                         f"Attempts: {attempts}",
-                        f"Retries: {retries}",
+                        f"Failed Attempts: {failed_attempts}",
                         f"Status: {display_status}",
                     ]
                 )
@@ -342,6 +365,16 @@ class JobsView(tk.Frame):
         self.refresh()
         messagebox.showinfo("Run Job", result.message)
 
+    def _run_deferred_pipeline(self) -> None:
+        selected_job_id = self._selected_or_active_job_id()
+        result = self.job_control.run_deferred_pipeline(job_id=selected_job_id, mode="visible")
+        if not result.ok:
+            messagebox.showerror("Run Deferred Pipeline", result.message)
+            return
+        self.refresh()
+        messagebox.showinfo("Run Deferred Pipeline", result.message)
+        self._schedule_deferred_finish_watch()
+
     def _pause_job(self) -> None:
         result = self.job_control.pause_active_job()
         if not result.ok:
@@ -418,6 +451,68 @@ class JobsView(tk.Frame):
         self.refresh()
         self._schedule_auto_refresh()
 
+    def _schedule_deferred_finish_watch(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self._deferred_finish_watch_id:
+            try:
+                self.after_cancel(self._deferred_finish_watch_id)
+            except Exception:
+                pass
+        self._deferred_finish_watch_id = self.after(1200, self._deferred_finish_watch_tick)
+
+    def _deferred_finish_watch_tick(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self.job_control.is_running():
+            self._deferred_finish_watch_id = self.after(1200, self._deferred_finish_watch_tick)
+            return
+
+        self._deferred_finish_watch_id = None
+        self.refresh()
+        summary = self.job_control.last_deferred_summary() or {}
+        if summary:
+            completed = int(summary.get("completed", 0) or 0)
+            phase2_succeeded = int(summary.get("phase2_succeeded", 0) or 0)
+            phase3_succeeded = int(summary.get("phase3_succeeded", 0) or 0)
+            skipped_cooldown = int(summary.get("skipped_cooldown", 0) or 0)
+            failed_accounts = int(summary.get("failed_accounts", 0) or 0)
+            no_eligible_accounts = bool(summary.get("no_eligible_accounts"))
+            lines: list[str] = []
+
+            if no_eligible_accounts:
+                lines.append("No eligible deferred accounts found.")
+            else:
+                lines.append("Deferred pipeline finished.")
+
+            lines.append(f"Skipped due to cooldown: {skipped_cooldown}")
+            lines.append(f"Failed accounts: {failed_accounts}")
+            lines.append(f"Completed: {completed}")
+            lines.append(f"Phase 2 succeeded: {phase2_succeeded}")
+            lines.append(f"Phase 3 succeeded: {phase3_succeeded}")
+
+            cooldown_accounts = summary.get("cooldown_skipped_phone_keys")
+            if isinstance(cooldown_accounts, list) and cooldown_accounts:
+                resolved_accounts = [str(item).strip() for item in cooldown_accounts if str(item or "").strip()]
+                if resolved_accounts:
+                    preview = ", ".join(resolved_accounts[:3])
+                    extra = len(resolved_accounts) - min(len(resolved_accounts), 3)
+                    suffix = f" (+{extra} more)" if extra > 0 else ""
+                    lines.append(f"Cooldown accounts: {preview}{suffix}")
+
+            next_retry_at = str(summary.get("cooldown_next_retry_at") or "").strip()
+            if skipped_cooldown > 0 and next_retry_at:
+                lines.append(f"Next retry available at: {next_retry_at}")
+
+            last_failed_reason = str(summary.get("last_failed_reason") or "").strip()
+            if failed_accounts > 0:
+                lines.append(f"Last reason: {last_failed_reason or 'unknown'}")
+
+            messagebox.showinfo(
+                "Run Deferred Pipeline",
+                "\n".join(lines),
+            )
+
     def _on_destroy(self, event) -> None:
         if event.widget is not self:
             return
@@ -427,6 +522,12 @@ class JobsView(tk.Frame):
             except Exception:
                 pass
             self._auto_refresh_id = None
+        if self._deferred_finish_watch_id:
+            try:
+                self.after_cancel(self._deferred_finish_watch_id)
+            except Exception:
+                pass
+            self._deferred_finish_watch_id = None
 
     def _friendly_status(self, status: str, stop_reason: str) -> str:
         token = str(status or "").strip().lower()
@@ -457,6 +558,7 @@ class JobsView(tk.Frame):
             "manual": "Manual stop",
             "manual_gui": "Manual stop",
             "retries_exhausted_after_hard_reset": "Retries exhausted",
+            "max_attempts_reached": "Max attempts reached",
             "no_ldplayer_backend": "Runtime unavailable",
         }
         return stop_reason_map.get(token, token.replace("_", " "))

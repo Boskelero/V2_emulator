@@ -96,6 +96,14 @@ INSTALL_POPUP_RUNTIME_POISON_REASONS = {
     "apk_file_locked",
 }
 
+PARKED_DEFERRED_STATES = {"MYTG_PENDING", "MYTG_API_FORM_PENDING", "SESSION_PENDING"}
+WORKFLOW_STATE_NEW = "NEW"
+WORKFLOW_STATE_STAGE1_READY = "STAGE1_READY"
+WORKFLOW_STATE_STAGE2_PENDING = "STAGE2_PENDING"
+WORKFLOW_STATE_STAGE3_PENDING = "STAGE3_PENDING"
+WORKFLOW_STATE_COMPLETE = "COMPLETE"
+WORKFLOW_STATE_FAILED_HARD = "FAILED_HARD"
+
 
 class CycleRunner:
     """Coordinates the full Telegram onboarding workflow with retries and one hard reset."""
@@ -131,8 +139,15 @@ class CycleRunner:
             return result
 
         # Keep only template + at most one runtime: remove stale non-template instances before starting.
-        preserved = self._collect_preserved_runtime_names()
-        skip = {self.template_name, *preserved}
+        reserved_runtime_owners = self._collect_reserved_runtime_owners()
+        reserved_runtime_names = set(reserved_runtime_owners.keys())
+        for reserved_runtime_name, owner_phone_key in sorted(reserved_runtime_owners.items()):
+            self.logger.info(
+                "runtime_reserved_for_deferred_account phone_key=%s runtime_name=%s",
+                owner_phone_key,
+                reserved_runtime_name,
+            )
+        skip = {self.template_name, *reserved_runtime_names}
         self._cleanup_runtimes(backend, skip_names=skip)
 
         attempts = 0
@@ -191,6 +206,23 @@ class CycleRunner:
                     self._cleanup_runtimes(backend, skip_names=skip)
                     self._record_cycle_outcome(result)
                     return result
+                owner_phone_key = reserved_runtime_owners.get(runtime_name)
+                if owner_phone_key:
+                    self.logger.warning(
+                        "runtime_skip_reserved_for_parked_account runtime_name=%s owner_phone_key=%s",
+                        runtime_name,
+                        owner_phone_key,
+                    )
+                    runtime_name = None
+                    serial = None
+                    continue
+                if reserved_runtime_names:
+                    previous_reserved_runtime = sorted(reserved_runtime_names)[0]
+                    self.logger.info(
+                        "runtime_allocated_for_next_target runtime_name=%s previous_reserved_runtime=%s",
+                        runtime_name,
+                        previous_reserved_runtime,
+                    )
             current_runtime = runtime_name
 
             # 2) Runtime readiness (ADB shell usable)
@@ -323,20 +355,16 @@ class CycleRunner:
             if tg_ok:
                 if last_proxy_line:
                     self._persist_proxy_to_account(last_proxy_line)
-                result = self._handle_telegram_success(backend=backend, runtime_name=runtime_name, serial=serial)
+                result = self._finalize_telegram_phase_deferred_split(
+                    backend=backend,
+                    runtime_name=runtime_name,
+                    serial=serial,
+                )
                 result.attempts = attempts
                 result.failures = failures
                 result.hard_reset_used = hard_reset_used
                 result.runtime_instance = runtime_name
                 result.serial = serial
-                if result.status == "partial":
-                    self.logger.info(
-                        "Partial success reached (Telegram OK, MyTelegram failed) -> stopping cycle and returning to CLI"
-                    )
-                    if not result.stop_reason:
-                        result.stop_reason = "partial_success"
-                    self._record_cycle_outcome(result)
-                    return result
                 self._record_cycle_outcome(result)
                 return result
 
@@ -958,8 +986,10 @@ class CycleRunner:
                 return False, install_reason
             return False, "telegram_install_failed"
 
+        tg_logger.info("telegram_full_flow_start")
         success, err = start_controller(adb=backend.adb, serial=serial, logger=tg_logger)
         if success:
+            tg_logger.info("telegram_full_flow_success")
             return True, None
 
         # Map common stop reasons
@@ -972,11 +1002,107 @@ class CycleRunner:
                 or "no_price_data" in text
                 or "buy_failed_within_price_limit" in text
             ):
+                tg_logger.warning("telegram_full_flow_failed reason=no_number")
                 return False, "no_number"
             if "balance" in text or "insufficient" in text:
+                tg_logger.warning("telegram_full_flow_failed reason=no_balance")
                 return False, "no_balance"
 
-        return False, err or "telegram_failed"
+        fail_reason = err or "telegram_failed"
+        tg_logger.warning("telegram_full_flow_failed reason=%s", fail_reason)
+        return False, fail_reason
+
+    def _finalize_telegram_phase_deferred_split(
+        self,
+        *,
+        backend,
+        runtime_name: Optional[str],
+        serial: Optional[str],
+    ) -> CycleResult:
+        self.logger.info("telegram_phase_finalize_start")
+        self.logger.info("mytelegram_auto_launch_skipped_deferred_split")
+        self.logger.info("phase1_deferred_skip_stages mytelegram_auto_launch=false session_build=false")
+
+        phone_key = self._current_phone_key()
+        from app.features.fivesim.storage import update_account_record
+
+        if phone_key:
+            update_account_record(
+                phone_key,
+                {
+                    "state": "MYTG_PENDING",
+                    "workflow_state": WORKFLOW_STATE_STAGE1_READY,
+                    "preserve": True,
+                    "runtime_name": runtime_name,
+                    "telegram": {"logged_in": True},
+                    "final_status": None,
+                    "partial_reason": "telegram_ready_mytg_deferred",
+                    "rescue_needed": False,
+                },
+            )
+            if runtime_name:
+                self.logger.info(
+                    "runtime_reserved_for_deferred_account phone_key=%s runtime_name=%s",
+                    phone_key,
+                    runtime_name,
+                )
+            self.logger.info(
+                "record_stage1_complete_parked_for_later phone_key=%s state=%s",
+                phone_key,
+                WORKFLOW_STATE_STAGE1_READY,
+            )
+            self._release_runtime_after_partial(
+                backend=backend,
+                phone_key=phone_key,
+                runtime_name=runtime_name,
+            )
+            self.logger.info(
+                "parked_partial_available_for_resume phone_key=%s state=%s",
+                phone_key,
+                WORKFLOW_STATE_STAGE1_READY,
+            )
+            self.logger.info("telegram_phase_complete_mytg_deferred")
+        else:
+            self.logger.warning("telegram_phase_complete_mytg_deferred phone_key_missing=true")
+
+        self.logger.info(
+            "phase1_deferred_result state=MYTG_PENDING partial_reason=telegram_ready_mytg_deferred preserve_runtime=true"
+        )
+        return CycleResult(
+            status="partial",
+            reason="stage1_ready_parked_for_later",
+            attempts=0,
+            failures=0,
+            hard_reset_used=False,
+            runtime_instance=runtime_name,
+            serial=serial,
+            account_state="MYTG_PENDING",
+            partial_reason="telegram_ready_mytg_deferred",
+            phone_key=phone_key,
+            preserve_runtime=True,
+            tg_logged_in=True,
+            session_ready=False,
+            mytelegram_ready=False,
+            stop_reason=None,
+        )
+
+    def _release_runtime_after_partial(self, *, backend, phone_key: Optional[str], runtime_name: Optional[str]) -> None:
+        runtime = str(runtime_name or "").strip()
+        if not runtime:
+            return
+        try:
+            backend.stop(runtime)
+        except Exception as exc:
+            self.logger.debug("runtime_release_stop_failed runtime_name=%s error=%s", runtime, exc)
+        try:
+            backend._wait_until_state(runtime, state="stopped", timeout=20)
+        except Exception:
+            pass
+        self.logger.info(
+            "runtime_released_after_partial phone_key=%s runtime_name=%s",
+            phone_key or "unknown",
+            runtime,
+        )
 
     def _retire_runtime(self, backend, instance_name: Optional[str]) -> None:
         if not instance_name:
@@ -1210,9 +1336,13 @@ class CycleRunner:
 
     def _handle_telegram_success(self, backend, runtime_name: Optional[str], serial: Optional[str]) -> CycleResult:
         """
+        Legacy Phase-0/Phase-2 path.
+        Phase 1 deferred split does not call this from run_workflow().
+
         After Telegram login, run proxied HTTP my.telegram flow,
         then session build based on session_type.
         """
+        self.logger.info("legacy_path_handle_telegram_success_invoked not_used_in_phase1_deferred_split")
         phone_key = self._current_phone_key()
         local_logger = self.logger.getChild("my_telegram.proxied_browser")
         selected_headless_proxy_line: Optional[str] = None
@@ -1777,9 +1907,19 @@ class CycleRunner:
         if not job:
             return
 
-        # Stop reasons update job status
-        if result.stop_reason:
+        # Stop reasons update job status only for hard-stop / no-resource cases.
+        if result.stop_reason in {"no_proxies", "no_balance", "no_number", "no_ldplayer_backend"}:
             self.job_service.update_job(job.id, status="stopped", stop_reason=result.stop_reason)
+
+        attempts_count = int(getattr(job, "attempts_count", 0) or 0) + 1
+        failed_attempts_count = int(getattr(job, "failed_attempts_count", 0) or 0)
+        stage1_parked_counts_toward_target = (
+            result.status == "partial"
+            and str(result.reason or "").strip() == "stage1_ready_parked_for_later"
+            and str(result.account_state or "").strip() == "MYTG_PENDING"
+        )
+        if result.status in {"partial", "failed"} and not stage1_parked_counts_toward_target:
+            failed_attempts_count += 1
 
         # Counters
         if result.status == "success":
@@ -1788,45 +1928,82 @@ class CycleRunner:
                 completed_count=job.completed_count + 1,
                 partial_count=job.partial_count,
                 failed_count=job.failed_count,
+                attempts_count=attempts_count,
+                failed_attempts_count=failed_attempts_count,
             )
         elif result.status == "partial":
+            completed_like_count = job.completed_count + (1 if stage1_parked_counts_toward_target else 0)
             self.job_service.update_job(
                 job.id,
-                completed_count=job.completed_count,
+                completed_count=completed_like_count,
                 partial_count=job.partial_count + 1,
                 failed_count=job.failed_count,
+                attempts_count=attempts_count,
+                failed_attempts_count=failed_attempts_count,
             )
+            if stage1_parked_counts_toward_target:
+                self.logger.info(
+                    "stage1_parked_counts_toward_target phone_key=%s workflow_state=%s",
+                    result.phone_key or "unknown",
+                    WORKFLOW_STATE_STAGE1_READY,
+                )
+                self.logger.info(
+                    "job_target_progress_updated completed_like_count=%s target=%s",
+                    completed_like_count,
+                    job.target_count,
+                )
         elif result.status == "failed":
             self.job_service.update_job(
                 job.id,
                 completed_count=job.completed_count,
                 partial_count=job.partial_count,
                 failed_count=job.failed_count + 1,
+                attempts_count=attempts_count,
+                failed_attempts_count=failed_attempts_count,
             )
 
     def _collect_preserved_runtime_names(self) -> set[str]:
         """Scan account files for preserved runtimes to skip cleanup."""
-        names: set[str] = set()
+        return set(self._collect_reserved_runtime_owners().keys())
+
+    def _collect_reserved_runtime_owners(self) -> dict[str, str]:
+        owners: dict[str, str] = {}
         try:
             from pathlib import Path
             import json
 
             base = Path("data/accounts/active")
             if not base.exists():
-                return names
+                return owners
             for path in base.glob("*.json"):
                 try:
                     data = json.loads(path.read_text(encoding="utf-8") or "{}")
                 except Exception:
                     continue
+                if not isinstance(data, dict):
+                    continue
+                state = str(data.get("state") or "").strip()
+                if state not in PARKED_DEFERRED_STATES:
+                    continue
                 if not data.get("preserve"):
                     continue
-                runtime_name = data.get("runtime_name")
-                if runtime_name:
-                    names.add(runtime_name)
+                runtime_name = str(data.get("runtime_name") or "").strip()
+                if not runtime_name:
+                    continue
+                phone_key = str(data.get("phone_key") or "").strip() or path.stem
+                existing_owner = owners.get(runtime_name)
+                if existing_owner and existing_owner != phone_key:
+                    self.logger.warning(
+                        "runtime_reserved_owner_conflict runtime_name=%s owner_phone_key=%s duplicate_phone_key=%s",
+                        runtime_name,
+                        existing_owner,
+                        phone_key,
+                    )
+                    continue
+                owners[runtime_name] = phone_key
         except Exception:
-            return names
-        return names
+            return owners
+        return owners
 
     def _mark_account_failed(self, reason: str) -> None:
         phone_key = self._current_phone_key()
@@ -1838,5 +2015,10 @@ class CycleRunner:
             return
         update_account_record(
             phone_key,
-            {"state": "FAILED", "failure": {"has_failed": True, "step": reason, "reason": reason}, "preserve": False},
+            {
+                "state": "FAILED",
+                "workflow_state": WORKFLOW_STATE_FAILED_HARD,
+                "failure": {"has_failed": True, "step": reason, "reason": reason},
+                "preserve": False,
+            },
         )

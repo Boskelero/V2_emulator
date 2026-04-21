@@ -14,6 +14,8 @@ class Job:
     completed_count: int = 0
     partial_count: int = 0
     failed_count: int = 0
+    attempts_count: int = 0
+    failed_attempts_count: int = 0
     status: str = "pending"  # pending | running | paused | done | stopped
     stop_reason: Optional[str] = None  # no_proxy | no_balance | no_number | manual | etc.
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

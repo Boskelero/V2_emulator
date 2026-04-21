@@ -82,6 +82,7 @@ def create_account_record(
         "order_id": order_id,
         "status": status,
         "state": status,  # backward-compatible initial state
+        "workflow_state": "NEW",
         "job_id": job_id,
         "session_type": session_type or "both",
         "runtime_name": runtime_name,

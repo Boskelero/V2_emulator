@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
+from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from gui.services.account_rescue_service import AccountRescueService
-from gui.services.common import parse_iso
+from gui.services.common import parse_iso, read_json
 from gui.state.view_models import GUIDataProvider, TableColumnVM
 from gui.theme import APP_COLORS, FONT_FAMILY
 from gui.utils.ui_actions import copy_to_clipboard, open_path_in_explorer
@@ -18,6 +20,7 @@ class AccountsView(tk.Frame):
         super().__init__(parent, bg=APP_COLORS["bg"])
         self.data_provider = data_provider
         self.account_rescue = AccountRescueService()
+        self.logger = logging.getLogger("automation").getChild("gui.accounts_view")
         self._rescue_panel_visible = True
 
         ActionBar(
@@ -111,7 +114,9 @@ class AccountsView(tk.Frame):
             TableColumnVM("country", "Country", 100),
             TableColumnVM("operator", "Operator", 110),
             TableColumnVM("status", "Status", 100),
-            TableColumnVM("state", "State", 150),
+            TableColumnVM("state", "Lifecycle", 140),
+            TableColumnVM("workflow_state", "Workflow State", 130, "center"),
+            TableColumnVM("partial_reason", "Partial Reason", 240),
             TableColumnVM("session_build_mode", "Session Type", 105, "center"),
             TableColumnVM("api_configured", "API Configured", 110, "center"),
             TableColumnVM("runtime_name", "Runtime", 190),
@@ -134,7 +139,7 @@ class AccountsView(tk.Frame):
 
         self.footer = tk.Label(
             self,
-            text="State terms match workflow runner: COMPLETE, MYTG_API_FORM_PENDING, SESSION_PENDING, FAILED.",
+            text="Workflow states: NEW, STAGE1_READY, STAGE2_PENDING, STAGE3_PENDING, COMPLETE, FAILED_HARD.",
             bg=APP_COLORS["bg"],
             fg=APP_COLORS["muted"],
             font=(FONT_FAMILY, 9),
@@ -167,6 +172,8 @@ class AccountsView(tk.Frame):
                         "operator": account.operator,
                         "status": account.status,
                         "state": account.state,
+                        "workflow_state": account.workflow_state,
+                        "partial_reason": account.partial_reason,
                         "session_build_mode": account.session_build_mode,
                         "api_configured": account.api_configured,
                         "runtime_name": account.runtime_name,
@@ -183,15 +190,7 @@ class AccountsView(tk.Frame):
         items = self.account_rescue.list_partial_accounts(job_id=None)
         rows: list[dict[str, str]] = []
         for item in items:
-            ready_label = "Ready now"
-            if item.cooldown_until and not item.cooldown_ready:
-                local_until = self._format_local_cooldown(item.cooldown_until)
-                remaining = self._format_remaining(item.cooldown_until)
-                suffix = f" ({remaining})" if remaining else ""
-                ready_label = f"Cooldown until {local_until} (local){suffix}"
-            elif item.cooldown_until and item.cooldown_ready:
-                local_until = self._format_local_cooldown(item.cooldown_until)
-                ready_label = f"Ready (cooldown ended: {local_until} local)"
+            ready_label = self._compute_ready_label(item)
             rows.append(
                 {
                     "phone_key": item.phone_key,
@@ -218,6 +217,88 @@ class AccountsView(tk.Frame):
                 text="No rescuable partial accounts found.",
                 fg=APP_COLORS["muted"],
             )
+
+    def _compute_ready_label(self, item) -> str:
+        next_allowed_raw = ""
+        cooldown_required = False
+        try:
+            payload = read_json(Path(str(item.source_path or "")))
+            if isinstance(payload, dict):
+                mt = payload.get("my_telegram") if isinstance(payload.get("my_telegram"), dict) else {}
+                anti_abuse = payload.get("anti_abuse") if isinstance(payload.get("anti_abuse"), dict) else {}
+                next_allowed_raw = str((mt or {}).get("next_allowed_mytg_attempt_at") or "").strip()
+                cooldown_required = bool((anti_abuse or {}).get("cooldown_required"))
+        except Exception:
+            next_allowed_raw = ""
+            cooldown_required = False
+
+        now_utc = datetime.now(timezone.utc)
+        next_allowed_dt = parse_iso(next_allowed_raw) if next_allowed_raw else None
+
+        if next_allowed_dt and next_allowed_dt > now_utc:
+            local_until = next_allowed_dt.astimezone().strftime("%Y-%m-%d %H:%M")
+            self.logger.debug(
+                "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                item.phone_key,
+                False,
+                "next_allowed_mytg_attempt_future",
+            )
+            return f"Ready at {local_until} (local)"
+
+        if cooldown_required:
+            if next_allowed_raw:
+                if next_allowed_dt:
+                    local_until = next_allowed_dt.astimezone().strftime("%Y-%m-%d %H:%M")
+                    self.logger.debug(
+                        "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                        item.phone_key,
+                        False,
+                        "anti_abuse_cooldown_required",
+                    )
+                    return f"Ready at {local_until} (local)"
+                self.logger.debug(
+                    "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                    item.phone_key,
+                    False,
+                    "anti_abuse_cooldown_required_raw_timestamp",
+                )
+                return f"Ready at {next_allowed_raw}"
+            self.logger.debug(
+                "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                item.phone_key,
+                False,
+                "anti_abuse_cooldown_required",
+            )
+            return "Cooldown active"
+
+        if item.cooldown_until and not item.cooldown_ready:
+            local_until = self._format_local_cooldown(item.cooldown_until)
+            remaining = self._format_remaining(item.cooldown_until)
+            suffix = f" ({remaining})" if remaining else ""
+            self.logger.debug(
+                "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                item.phone_key,
+                False,
+                "legacy_cooldown_until_future",
+            )
+            return f"Cooldown until {local_until} (local){suffix}"
+        if item.cooldown_until and item.cooldown_ready:
+            local_until = self._format_local_cooldown(item.cooldown_until)
+            self.logger.debug(
+                "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+                item.phone_key,
+                True,
+                "legacy_cooldown_finished",
+            )
+            return f"Ready (cooldown ended: {local_until} local)"
+
+        self.logger.debug(
+            "gui_account_ready_state phone_key=%s ready=%s reason=%s",
+            item.phone_key,
+            True,
+            "ready_now",
+        )
+        return "Ready now"
 
     def _retry_selected_partial_account(self) -> None:
         self._retry_selected_partial_account_mode(mode="headless")

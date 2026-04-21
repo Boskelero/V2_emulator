@@ -14,11 +14,14 @@ WAIT_BEFORE_INTERACTION_SECONDS = 6.5
 WAIT_AFTER_CHAT_TAP_SECONDS = 1.2
 WAIT_AFTER_LONG_PRESS_SECONDS = 1.0
 WAIT_AFTER_COPY_TAP_SECONDS = 0.8
+WAIT_AFTER_PRIMARY_MESSAGE_TAP_SECONDS = 0.8
 FIXED_CHAT_OPEN_TAP_XY = (500, 490)
 FIXED_CHAT_OPEN_WAIT_SECONDS = 3.5
 FIXED_MESSAGE_LONG_PRESS_XY = (550, 1400)
 FIXED_COPY_TAP_XY = (675, 155)
 POPUP_COPY_TAP_XY = (430, 1230)
+PRIMARY_MESSAGE_NORMAL_TAP_XY = (120, 1340)
+PRIMARY_POPUP_COPY_TAP_XY = (435, 1230)
 CHAT_MATCH_TERMS = (
     "telegram",
     "service notifications",
@@ -360,6 +363,14 @@ def _try_extract_code_via_fixed_path(
     ):
         return None, "session_not_in_telegram_chat"
 
+    primary_code, primary_reason = _copy_code_via_primary_popup_path(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+    )
+    if primary_code:
+        return primary_code, None
+
     ui_code, ui_count, wrong_screen = _extract_code_from_current_chat_ui(
         adb=adb,
         serial=serial,
@@ -407,6 +418,10 @@ def _try_extract_code_via_fixed_path(
 
     if logger:
         logger.info("session_code_flow_falling_back_to_clipboard")
+        logger.info(
+            "session_code_flow_copy_primary_path_failed reason=%s",
+            primary_reason or "session_code_not_found",
+        )
     long_press_ok, long_press_reason = _long_press_code_message_fixed(adb=adb, serial=serial, logger=logger)
     if not long_press_ok:
         return None, long_press_reason or "telegram_code_message_not_found"
@@ -778,6 +793,54 @@ def _copy_code_after_long_press_with_state_retry(
         max_wait=max_wait,
         log_attempts=log_attempts,
     )
+
+
+def _copy_code_via_primary_popup_path(*, adb, serial: str, logger=None) -> tuple[Optional[str], Optional[str]]:
+    if logger:
+        logger.info("session_code_flow_copy_primary_path_used")
+
+    msg_x, msg_y = PRIMARY_MESSAGE_NORMAL_TAP_XY
+    try:
+        adb.shell(f"input tap {msg_x} {msg_y}", device=serial)
+    except Exception:
+        reason = "message_normal_tap_failed"
+        if logger:
+            logger.info("session_code_flow_copy_primary_path_failed reason=%s", reason)
+        return None, reason
+    if logger:
+        logger.info("session_code_flow_message_normal_tap x=%s y=%s", msg_x, msg_y)
+    time.sleep(WAIT_AFTER_PRIMARY_MESSAGE_TAP_SECONDS)
+
+    copy_x, copy_y = PRIMARY_POPUP_COPY_TAP_XY
+    try:
+        adb.shell(f"input tap {copy_x} {copy_y}", device=serial)
+    except Exception:
+        reason = "copy_popup_tap_failed"
+        if logger:
+            logger.info("session_code_flow_copy_primary_path_failed reason=%s", reason)
+        return None, reason
+    if logger:
+        logger.info("session_code_flow_copy_popup_tap x=%s y=%s", copy_x, copy_y)
+
+    time.sleep(WAIT_AFTER_COPY_TAP_SECONDS)
+    code, reason = _extract_code_from_clipboard_with_retries(
+        adb=adb,
+        serial=serial,
+        logger=logger,
+        max_attempts=3,
+        min_wait=0.8,
+        max_wait=1.2,
+        log_attempts=True,
+    )
+    if code:
+        if logger:
+            logger.info("session_code_flow_copy_primary_path_success")
+        return code, None
+
+    failed_reason = reason or "session_code_not_found"
+    if logger:
+        logger.info("session_code_flow_copy_primary_path_failed reason=%s", failed_reason)
+    return None, failed_reason
 
 
 def _copy_code_via_path(

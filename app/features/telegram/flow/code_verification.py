@@ -1236,7 +1236,11 @@ def _handle_profile_info(adb: ADBClient, serial: str, phone_key: str | None, log
 
 
 def _random_first_name() -> str:
-    names = ["Alex", "Sam", "Max", "Leo", "Mia", "Ava", "Noah", "Liam", "Eli", "Zoe"]
+    names = [
+        "Alex", "Sam", "Max", "Mike", "Mia", "Ava", "Noah", "Liam", "Eli", "Zoe",
+        "Finn", "Ivy", "Remy", "Luna", "Kai", "Tess", "Nora", "Otis", "Ruby", "Theo",
+        "Arlo", "Cleo", "Iris", "Gia", "Hugo", "Iris", "Jack", "Kira", "Owen", "Sloane"
+    ]
     return random.choice(names)
 
 

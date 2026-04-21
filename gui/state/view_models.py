@@ -48,6 +48,9 @@ class JobRowVM:
     status: str
     stop_reason: str
     updated_at: str
+    phase: str = "-"
+    raw_status: str = "-"
+    raw_stop_reason: str = "-"
     created_at: str = "-"
     is_current: bool = False
     max_attempts: int = 6
@@ -57,6 +60,8 @@ class JobRowVM:
 class AccountRowVM:
     phone_key: str
     state: str
+    workflow_state: str
+    partial_reason: str
     runtime_name: str
     telegram_status: str
     mytelegram_status: str

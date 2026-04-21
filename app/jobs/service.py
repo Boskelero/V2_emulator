@@ -9,6 +9,8 @@ from app.jobs.models import Job
 
 JOBS_PATH = Path("data/runtime/jobs.json")
 CURRENT_JOB_PATH = Path("data/runtime/current_job.json")
+ACCOUNTS_ACTIVE_PATH = Path("data/accounts/active")
+PARKED_WORKFLOW_STATES = {"STAGE1_READY", "STAGE2_PENDING", "STAGE3_PENDING"}
 
 
 class JobService:
@@ -76,6 +78,40 @@ class JobService:
         self.logger.info("Deleted job %s", job_id)
         return True
 
+    def cleanup_stale_running_jobs(self, *, runner_active: bool = False) -> Dict[str, Any]:
+        """
+        Cleanup stale jobs that were left in running state after manual interruption.
+
+        A stale job is considered any job with status=running while no runner is active.
+        This utility only changes:
+          - status -> stopped
+          - stop_reason -> manual_interrupt
+        It does not touch progress counters.
+        """
+        self._load_from_disk()
+        if runner_active:
+            return {"detected": 0, "cleaned": 0, "job_ids": []}
+
+        stale_jobs = [job for job in self.jobs.values() if str(getattr(job, "status", "")).strip().lower() == "running"]
+        cleaned_ids: list[str] = []
+        for job in stale_jobs:
+            self.logger.warning("job_cleanup_stale_running_detected job_id=%s", job.id)
+            parked_count = self._count_parked_partial_accounts(job.id)
+            if parked_count > 0:
+                self.logger.info("job_cleanup_preserving_parked_accounts count=%s", parked_count)
+            updated = self.update_job(job.id, status="stopped", stop_reason="manual_interrupt")
+            if updated:
+                self.logger.info(
+                    "job_cleanup_applied status=stopped stop_reason=manual_interrupt job_id=%s",
+                    job.id,
+                )
+                cleaned_ids.append(job.id)
+        return {
+            "detected": len(stale_jobs),
+            "cleaned": len(cleaned_ids),
+            "job_ids": cleaned_ids,
+        }
+
     # Current job pointer ------------------------------------------------
     def set_current_job(self, job_id: str) -> bool:
         if job_id not in self.jobs:
@@ -121,11 +157,11 @@ class JobService:
     def _save_jobs(self) -> None:
         JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
         data = {"jobs": {job_id: _job_to_dict(job) for job_id, job in self.jobs.items()}}
-        JOBS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_json_atomic(JOBS_PATH, data)
 
     def _write_current_pointer(self, job_id: str) -> None:
         CURRENT_JOB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CURRENT_JOB_PATH.write_text(json.dumps({"job_id": job_id}, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_json_atomic(CURRENT_JOB_PATH, {"job_id": job_id})
 
     def _clear_current_pointer(self) -> None:
         try:
@@ -135,6 +171,22 @@ class JobService:
                 CURRENT_JOB_PATH.unlink()
         except Exception:
             pass
+
+    def _count_parked_partial_accounts(self, job_id: str) -> int:
+        resolved_job_id = str(job_id or "").strip()
+        if not resolved_job_id or not ACCOUNTS_ACTIVE_PATH.exists():
+            return 0
+        count = 0
+        for path in ACCOUNTS_ACTIVE_PATH.glob("*.json"):
+            payload = _read_json(path)
+            if not isinstance(payload, dict):
+                continue
+            if str(payload.get("job_id") or "").strip() != resolved_job_id:
+                continue
+            workflow_state = str(payload.get("workflow_state") or "").strip().upper()
+            if workflow_state in PARKED_WORKFLOW_STATES:
+                count += 1
+        return count
 
 
 # Helpers accessible to other modules ----------------------------------------
@@ -159,6 +211,14 @@ def _read_json(path: Path) -> Dict[str, Any] | None:
         return None
 
 
+def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
+    """Write JSON via temp file + replace to avoid partial/truncated writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f"{path.name}.tmp")
+    temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp_path.replace(path)
+
+
 def _deserialize_job(payload: Dict[str, Any] | None) -> Optional[Job]:
     if not isinstance(payload, dict):
         return None
@@ -179,6 +239,8 @@ def _job_to_dict(job: Job) -> Dict[str, Any]:
         "completed_count": job.completed_count,
         "partial_count": job.partial_count,
         "failed_count": job.failed_count,
+        "attempts_count": int(getattr(job, "attempts_count", 0) or 0),
+        "failed_attempts_count": int(getattr(job, "failed_attempts_count", 0) or 0),
         "status": job.status,
         "stop_reason": job.stop_reason,
         "created_at": job.created_at,
